@@ -4,6 +4,13 @@ const UPSTREAM = 'https://mirrorchyan.com'
 export const DOWNLOAD_HOST_SUFFIXES = ['mirrorchyan.com', 'mirrorchyan.cn', 'mirrorchyan.net', 'mirrorchyan.cloud']
 type Fetcher = typeof fetch
 
+function edgeFetchOptions(signal?: AbortSignal): RequestInit {
+  return {
+    ...(signal ? { signal } : {}),
+    eo: { timeoutSetting: { connectTimeout: 10_000, readTimeout: 20_000, writeTimeout: 20_000 } },
+  } as RequestInit
+}
+
 export function jsonFailure(message: string, status = 400): Response {
   return new Response(JSON.stringify({ message }), {
     status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -29,10 +36,10 @@ function safeHeaders(): Record<string, string> {
   return { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' }
 }
 
-async function fetchDownload(url: URL, bytes: number, fetcher: Fetcher, signal: AbortSignal): Promise<Response> {
+async function fetchDownload(url: URL, bytes: number, fetcher: Fetcher, signal?: AbortSignal): Promise<Response> {
   for (let redirects = 0; redirects < 6; redirects++) {
     const response = await fetcher(url.href, {
-      redirect: 'manual', signal,
+      ...edgeFetchOptions(signal), redirect: 'manual',
       headers: { Range: `bytes=0-${bytes - 1}`, 'Accept-Encoding': 'identity' },
     })
     if (response.status >= 300 && response.status < 400) {
@@ -64,29 +71,29 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
       params.set(key, input[key]!)
     }
   }
-  const controller = new AbortController()
-  const abort = () => controller.abort()
-  request.signal.addEventListener('abort', abort, { once: true })
-  if (request.signal.aborted) abort()
+  const controller = typeof AbortController === 'undefined' ? undefined : new AbortController()
+  const abort = () => controller?.abort()
+  request.signal?.addEventListener('abort', abort, { once: true })
+  if (request.signal?.aborted) abort()
   const timeout = setTimeout(abort, 55_000)
-  const cleanup = () => { clearTimeout(timeout); request.signal.removeEventListener('abort', abort) }
+  const cleanup = () => { clearTimeout(timeout); request.signal?.removeEventListener('abort', abort) }
   try {
     const response = await fetcher(`${UPSTREAM}/api/resources/${encodeURIComponent(input.rid)}/latest?${params}`, {
-      signal: controller.signal, redirect: 'error', headers: { Accept: 'application/json' },
+      ...edgeFetchOptions(controller?.signal), redirect: 'error', headers: { Accept: 'application/json' },
     })
     const result = await response.json() as { code: number; msg?: string; data?: { url?: string; filesize?: number } }
     if (!response.ok || result.code !== 0 || !result.data?.url) {
       cleanup()
-      controller.abort()
+      abort()
       return jsonFailure(result.msg || '无法获取官方资源下载地址', 422)
     }
     if (result.data.filesize && result.data.filesize < MIB) {
       cleanup()
-      controller.abort()
+      abort()
       return jsonFailure('所选资源小于 1 MiB，请更换 RID 或平台', 422)
     }
     const target = result.data.filesize ? Math.min(input.bytes, result.data.filesize) : input.bytes
-    const download = await fetchDownload(validateDownloadUrl(result.data.url, UPSTREAM), target, fetcher, controller.signal)
+    const download = await fetchDownload(validateDownloadUrl(result.data.url, UPSTREAM), target, fetcher, controller?.signal)
     const contentType = download.headers.get('Content-Type') || ''
     const length = Number(download.headers.get('Content-Length'))
     const range = download.headers.get('Content-Range')
@@ -95,12 +102,12 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
       || (download.status === 206 && (!range || !/^bytes 0-\d+\/(\d+|\*)$/.test(range)))) {
       await download.body?.cancel()
       cleanup()
-      controller.abort()
+      abort()
       return jsonFailure('下载服务没有返回足够的有效资源数据', 502)
     }
     const reader = download.body.getReader()
     let sent = 0
-    const finish = async () => { cleanup(); await reader.cancel().catch(() => {}); controller.abort() }
+    const finish = async () => { cleanup(); await reader.cancel().catch(() => {}); abort() }
     const stream = new ReadableStream<Uint8Array>({
       async pull(streamController) {
         try {
@@ -127,7 +134,7 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
     })
   } catch (error) {
     cleanup()
-    controller.abort()
+    abort()
     throw error
   }
 }
@@ -151,7 +158,8 @@ export async function handleGateway(request: Request, fetcher: Fetcher = fetch):
       : path.endsWith('/query') ? ['custom_order_id'] : ['os', 'arch', 'channel']
     url.searchParams.forEach((value, key) => { if (allowed.includes(key)) params.set(key, value) })
     const response = await fetcher(`${UPSTREAM}${path}?${params}`, {
-      redirect: 'error', signal: AbortSignal.timeout(20_000), headers: { Accept: 'application/json' },
+      ...edgeFetchOptions(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20_000) : undefined),
+      redirect: 'error', headers: { Accept: 'application/json' },
     })
     return new Response(response.body, {
       status: response.status, headers: { ...safeHeaders(), 'Content-Type': response.headers.get('Content-Type') || 'application/json' },

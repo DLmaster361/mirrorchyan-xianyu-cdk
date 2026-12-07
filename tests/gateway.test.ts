@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { allowedMirrorPath, handleGateway, validateDownloadUrl } from '../src/edge/gateway'
 import { MIB } from '../src/types'
 
@@ -6,6 +6,8 @@ const request = (overrides = {}) => new Request('https://desk.example.com/bridge
   method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://desk.example.com' },
   body: JSON.stringify({ rid: 'Test', cdk: 'abcdefghijklmnopqrstuvwx', bytes: MIB, ...overrides }),
 })
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 function makeFetcher(options: { ignoreRange?: boolean; short?: boolean; redirect?: string; html?: boolean; url?: string; filesize?: number } = {}) {
   let cancelled = false
@@ -94,5 +96,20 @@ describe('受限官方接口网关', () => {
     const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new Error('secret-cdk https://signed.example/private'))
     const response = await handleGateway(request(), fetcher)
     expect(await response.text()).not.toContain('secret-cdk')
+  })
+  it('没有 AbortSignal.timeout 时仍转发接口并设置 EO 超时', async () => {
+    vi.stubGlobal('AbortSignal', undefined)
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ec: 200, data: {} }))
+    const response = await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/misc/plan'), fetcher)
+    expect(response.status).toBe(200)
+    expect(fetcher.mock.calls[0][1]).toMatchObject({ eo: { timeoutSetting: { connectTimeout: 10_000, readTimeout: 20_000 } } })
+  })
+  it('没有 AbortController 时仍能完成受限下载', async () => {
+    const incoming = request()
+    vi.stubGlobal('AbortController', undefined)
+    const mock = makeFetcher()
+    const response = await handleGateway(incoming, mock.fetcher)
+    expect((await response.arrayBuffer()).byteLength).toBe(MIB)
+    expect(mock.cancelled).toBe(true)
   })
 })
