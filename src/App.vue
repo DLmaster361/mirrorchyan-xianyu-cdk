@@ -80,7 +80,7 @@ onMounted(() => { void desk.refreshPlans() })
 <template>
   <div class="app-shell">
     <aside class="sidebar">
-      <button class="brand" :disabled="!configReady" aria-label="Mirror Desk 首页" @click="navigate('purchase')"><span class="brand-mark"><Layers3 :size="24" :stroke-width="2.3" /></span><span>Mirror Desk<small>CDK 工作台</small></span></button>
+      <button class="brand" :disabled="!configReady" aria-label="Mirror Desk 首页" @click="navigate('purchase')"><img class="brand-icon" src="/favicon.svg" alt="" width="40" height="40" /><span>Mirror Desk<small>CDK 工作台</small></span></button>
       <div class="nav-caption">工作空间</div>
       <nav class="side-nav" aria-label="主要导航">
         <button :disabled="!configReady" :class="{ active: tab === 'purchase' }" @click="newPurchase"><QrCode :size="19" /> 快速下单<span class="nav-mini">01</span></button>
@@ -96,7 +96,7 @@ onMounted(() => { void desk.refreshPlans() })
     </aside>
 
     <div class="main-shell">
-      <header class="topbar"><div class="breadcrumb">工作空间<span>/</span><strong>{{ tabLabels[tab] }}</strong></div><div class="topbar-actions"><span class="local-pill"><LockKeyhole :size="13" /> 本地存储</span><span class="avatar">M</span></div></header>
+      <header class="topbar"><div class="breadcrumb">工作空间<span>/</span><strong>{{ tabLabels[tab] }}</strong></div><div class="topbar-actions"><span class="local-pill"><LockKeyhole :size="13" /> 本地存储</span><img class="header-brand-icon" src="/favicon.svg" alt="Mirror Desk" width="30" height="30" /></div></header>
       <main>
         <section class="page-heading"><div><div class="eyebrow">MIRRORCHYAN × XIANYU</div><h1>{{ tab === 'purchase' ? 'CDK 补货' : tabLabels[tab] }}</h1></div><button v-if="tab === 'history' || tab === 'cdks'" class="button secondary" :disabled="!orders.length" @click="exportOrders"><Download :size="17" /> 备份订单</button></section>
 

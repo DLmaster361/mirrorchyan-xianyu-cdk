@@ -3008,7 +3008,70 @@ input::placeholder {
 }
 
 .settings-page {
-  max-width: 900px;
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 24px;
+}
+
+.settings-card {
+  min-width: 0;
+}
+
+.settings-card fieldset {
+  margin: 0;
+}
+
+.settings-targets {
+  grid-column: 1 / -1;
+}
+
+.settings-connection {
+  font-size: 12px;
+  padding: 6px 10px;
+  color: #81758e;
+  background: #edeaf4;
+  border-radius: 6px;
+}
+
+.settings-connection.connected {
+  color: #52836b;
+  background: #eaf4ee;
+}
+
+.settings-body .target-mappings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin-bottom: 24px;
+}
+
+.target-mapping {
+  min-width: 0;
+}
+
+.target-mapping + .target-mapping {
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+}
+
+.target-mapping h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: #645c77;
 }
 
 .settings-body {
@@ -3026,15 +3089,6 @@ input::placeholder {
 
 .settings-body input::placeholder {
   font-size: 13px;
-}
-
-.settings-body fieldset + fieldset {
-  padding-top: 24px;
-  border-top: 1px solid var(--line);
-}
-
-.settings-body legend {
-  font-size: 16px;
 }
 
 .settings-body .field-help {
@@ -3069,9 +3123,56 @@ input::placeholder {
   text-align: left;
 }
 
+.brand-icon {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 12px;
+}
+
+.header-brand-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+@media (max-width:1150px) {
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+}
+
 @media (max-width:680px) {
+  .brand-icon {
+    width: 29px;
+    height: 29px;
+    border-radius: 8px;
+  }
   .settings-body {
     padding: 20px 17px;
+  }
+  .settings-body .two-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .settings-body .target-mappings {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+  .target-mapping + .target-mapping {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 22px 0 0;
+  }
+  .settings-status {
+    align-items: flex-start;
+  }
+  .settings-autosave {
+    line-height: 1.8;
+  }
+  .settings-connection {
+    white-space: nowrap;
   }
 }
 

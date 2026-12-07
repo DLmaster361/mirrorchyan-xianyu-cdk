@@ -11,6 +11,8 @@ const sourceHandler = (await import(pathToFileURL(path.join(root, 'edge-function
 assert.equal(typeof handler, 'function')
 assert.equal(typeof sourceHandler, 'function')
 assert((await readFile('dist/index.html', 'utf8')).includes('id="app"'))
+assert((await readFile('dist/index.html', 'utf8')).includes('href="/favicon.svg"'))
+assert((await readFile('dist/favicon.svg', 'utf8')).includes('<svg'))
 const config = JSON.parse(await readFile('edgeone.json', 'utf8'))
 assert.equal(config.outputDirectory, 'dist')
 assert.equal(config.buildCommand, 'npm run build')
