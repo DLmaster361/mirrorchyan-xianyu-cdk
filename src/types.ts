@@ -59,8 +59,16 @@ export interface Snapshot {
   payment: Payment
 }
 
+export interface Batch {
+  id: string
+  total: number
+  snapshot: Snapshot
+  status: 'running' | 'paused' | 'done' | 'stopped'
+}
+
 export interface Order {
   id: string
+  batchId?: string
   createdAt: string
   amount: number
   title: string

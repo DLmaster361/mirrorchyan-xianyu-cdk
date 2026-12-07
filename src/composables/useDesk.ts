@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import type { Card, CardKind, Order, Payment, Plan, PlanKey, Snapshot } from '../types'
+import type { Batch, Card, CardKind, Order, Payment, Plan, PlanKey, Snapshot } from '../types'
 import { targetKey } from '../types'
-import { defaultSettings, normalizeBase, persistOrders, persistSettings, readOrders, readSettings } from '../lib/storage'
+import { defaultSettings, normalizeBase, persistBatch, persistOrders, persistSettings, readBatch, readOrders, readSettings } from '../lib/storage'
 import { createPayment, loadPlan, loadPlans, preflightResource, queryPayment, redeem } from '../lib/mirror'
 import { XianyuClient } from '../lib/xianyu'
 
@@ -10,13 +10,24 @@ export function useDesk() {
   const storageError = ref('')
   const settings = reactive(defaultSettings())
   const orders = ref<Order[]>([])
-  try { Object.assign(settings, readSettings()); orders.value = readOrders() }
+  const batch = ref<Batch | null>(null)
+  try {
+    Object.assign(settings, readSettings())
+    orders.value = readOrders()
+    batch.value = readBatch()
+    if (batch.value?.status === 'paused') {
+      for (const order of orders.value) {
+        if (order.batchId === batch.value.id && !order.importedAt && order.phase !== 'error') order.phase = 'paused'
+      }
+    }
+  }
   catch (error) { storageError.value = error instanceof Error ? error.message : '无法读取浏览器本地数据' }
   const cards = ref<Card[]>([])
   const plans = ref<Plan[]>([])
   const plan = ref<PlanKey>('monthly')
   const kind = ref<CardKind>('temporary')
   const payment = ref<Payment>('alipay')
+  const repeatCount = ref(batch.value?.total || 1)
   const selectedOrderId = ref(orders.value[0]?.id || '')
   const busy = ref(false)
   const connecting = ref(false)
@@ -24,6 +35,11 @@ export function useDesk() {
   const connected = ref(false)
   const progress = ref(0)
   const active = computed(() => orders.value.find(order => order.id === selectedOrderId.value))
+  const batchOrders = computed(() => batch.value ? orders.value.filter(order => order.batchId === batch.value!.id) : [])
+  const batchCompleted = computed(() => batchOrders.value.filter(order => order.importedAt).length)
+  const batchRunning = computed(() => batch.value?.status === 'running')
+  const batchPending = computed(() => !!batch.value && ['running', 'paused'].includes(batch.value.status))
+  const workflowLocked = computed(() => busy.value || batchRunning.value)
   const target = computed({
     get: () => settings.targets[targetKey(plan.value, kind.value)] || '',
     set: value => { settings.targets[targetKey(plan.value, kind.value)] = value },
@@ -37,7 +53,7 @@ export function useDesk() {
 
   function save() {
     if (storageError.value) throw new Error(storageError.value)
-    try { persistSettings(settings); persistOrders(orders.value) }
+    try { persistSettings(settings); persistOrders(orders.value); persistBatch(batch.value) }
     catch { storageError.value = '浏览器存储失败，请释放空间或退出隐私模式；已停止后续操作'; throw new Error(storageError.value) }
   }
 
@@ -52,7 +68,9 @@ export function useDesk() {
   function fail(order: Order | undefined, error: unknown) {
     const message = error instanceof Error ? error.message : '操作失败，请重试'
     notice.value = message
+    if (batchRunning.value) batch.value!.status = 'paused'
     if (order && !disposed) { order.phase = 'error'; order.error = message; try { save() } catch {} }
+    else if (!disposed && !storageError.value) { try { save() } catch {} }
   }
 
   async function refreshPlans() {
@@ -83,7 +101,7 @@ export function useDesk() {
   }
 
   function disconnect() {
-    if (busy.value) return
+    if (workflowLocked.value) return
     settings.accessToken = ''
     settings.refreshToken = ''
     connected.value = false
@@ -115,32 +133,58 @@ export function useDesk() {
 
   async function startOrder() {
     if (busy.value) return
+    if (batchPending.value) { notice.value = '请先继续或结束现有订单的补货任务'; return }
     const unfinished = orders.value.find(order => !order.importedAt && order.phase !== 'paused')
     if (unfinished) { selectedOrderId.value = unfinished.id; notice.value = '请先完成或暂停现有订单，再创建新订单'; return }
+    try {
+      if (!Number.isInteger(repeatCount.value) || repeatCount.value < 1 || repeatCount.value > 1000) throw new Error('下单次数必须为 1–1000 的整数')
+      const capture = snapshot()
+      batch.value = { id: crypto.randomUUID(), total: repeatCount.value, snapshot: capture, status: 'running' }
+      save()
+      await createNextOrder()
+    } catch (error) { fail(undefined, error) }
+  }
+
+  async function createNextOrder() {
+    const task = batch.value
+    if (!task || !batchRunning.value || busy.value || disposed || storageError.value) return
+    if (batchOrders.value.some(order => !order.importedAt)) return
+    if (batchCompleted.value >= task.total) {
+      task.status = 'done'
+      notice.value = `补货完成：${batchCompleted.value}/${task.total}`
+      save()
+      return
+    }
     busy.value = true
     notice.value = ''
     controller = new AbortController()
+    const signal = controller.signal
     let created: Order | undefined
     try {
       await withLock(async () => {
-        const capture = snapshot()
+        const capture = { ...task.snapshot }
+        if (normalizeBase(settings.xianyuUrl) !== capture.xianyuUrl) throw new Error('请连接补货任务使用的闲鱼系统地址后继续')
         save()
-        await new XianyuClient(settings).card(capture.cardId, controller!.signal)
-        await preflightResource(capture, controller!.signal)
-        const detail = await loadPlan(`gametools_${capture.plan}`, controller!.signal)
-        const result = await createPayment(detail, capture.payment, controller!.signal)
+        await new XianyuClient(settings).card(capture.cardId, signal)
+        await preflightResource(capture, signal)
+        const detail = await loadPlan(`gametools_${capture.plan}`, signal)
+        signal.throwIfAborted()
+        const result = await createPayment(detail, capture.payment, signal)
         created = reactive<Order>({
-          id: result.custom_order_id, createdAt: new Date().toISOString(), amount: Number(result.amount),
-          title: result.title || detail.title, payUrl: result.pay_url || '', phase: 'waiting', snapshot: capture, events: [],
+          id: result.custom_order_id, batchId: task.id, createdAt: new Date().toISOString(), amount: Number(result.amount),
+          title: result.title || detail.title, payUrl: result.pay_url || '',
+          phase: task.status === 'running' && !signal.aborted ? 'waiting' : 'paused', snapshot: capture, events: [],
         })
         orders.value.unshift(created)
         selectedOrderId.value = created.id
         record(created, '订单已创建，付款后自动继续')
         if (!created.payUrl) throw new Error('支付接口未返回二维码链接。订单已保存，请通过官方查询付款情况后恢复此订单')
       })
-      pollingStarted = Date.now()
-      schedulePoll()
-    } catch (error) { fail(created, error) }
+      if (created?.phase === 'waiting' && task.status === 'running') {
+        pollingStarted = Date.now()
+        schedulePoll()
+      }
+    } catch (error) { if (!disposed && !signal.aborted) fail(created, error) }
     finally { busy.value = false }
   }
 
@@ -153,23 +197,25 @@ export function useDesk() {
     const order = active.value
     if (!order || order.phase !== 'waiting' || disposed || busy.value) return
     if (Date.now() - pollingStarted > 40 * 60 * 1000) {
+      if (batchRunning.value) batch.value!.status = 'paused'
       order.phase = 'paused'
       record(order, '等待付款超过 40 分钟，已暂停；可恢复查询')
       return
     }
     busy.value = true
     controller = new AbortController()
+    const signal = controller.signal
     try {
-      const paid = await queryPayment(order.id, controller.signal)
+      const paid = await queryPayment(order.id, signal)
       if (paid) {
         order.cdk = paid.cdk
         order.expiresAt = paid.expiresAt
         order.paidAt = new Date().toISOString()
-        order.phase = 'paid'
+        order.phase = signal.aborted ? 'paused' : 'paid'
         record(order, '官方已确认付款并返回 CDK')
       }
     } catch (error) {
-      if (!controller.signal.aborted) notice.value = error instanceof Error ? error.message : '付款查询失败，将继续查询'
+      if (!signal.aborted) notice.value = error instanceof Error ? error.message : '付款查询失败，将继续查询'
     } finally { busy.value = false }
     if (order.phase === 'paid') await processOrder(order)
     else if (order.phase === 'waiting' && !disposed) schedulePoll()
@@ -208,17 +254,37 @@ export function useDesk() {
     } catch (error) {
       if (!disposed && !signal.aborted) fail(order, error)
     } finally { busy.value = false; progress.value = 0 }
+    if (!disposed && batchRunning.value && order.batchId === batch.value?.id && order.importedAt) await createNextOrder()
   }
 
   function pause() {
     const order = active.value
+    if (batchRunning.value) batch.value!.status = 'paused'
     controller?.abort()
     clearTimeout(timer)
     if (order && !order.importedAt) { order.phase = 'paused'; record(order, '已暂停；不会取消官方支付订单') }
+    else save()
+  }
+
+  function stopBatch() {
+    pause()
+    if (batch.value) { batch.value.status = 'stopped'; save() }
+  }
+
+  async function resumeBatch() {
+    if (!batch.value || !batchPending.value || busy.value || storageError.value) return
+    batch.value.status = 'running'
+    save()
+    const pending = batchOrders.value.find(order => !order.importedAt)
+    if (pending) await resume(pending)
+    else await createNextOrder()
   }
 
   async function resume(order = active.value) {
     if (!order || busy.value || order.importedAt) return
+    if (storageError.value) { notice.value = storageError.value; return }
+    if (batchRunning.value && order.batchId !== batch.value?.id) return
+    if (batchPending.value && order.batchId === batch.value?.id) batch.value!.status = 'running'
     selectedOrderId.value = order.id
     order.error = undefined
     if (order.cdk) await processOrder(order)
@@ -231,24 +297,29 @@ export function useDesk() {
   }
 
   function selectOrder(order: Order) {
-    if (busy.value) return
+    if (workflowLocked.value) return
     clearTimeout(timer)
     selectedOrderId.value = order.id
     if (order.phase === 'waiting') { pollingStarted = Date.now(); schedulePoll() }
   }
 
   onBeforeUnmount(() => { disposed = true; controller?.abort(); clearTimeout(timer) })
-  window.addEventListener('storage', event => {
-    if (event.key?.startsWith('mirror-desk:') && !busy.value) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key?.startsWith('mirror-desk:')) {
       clearTimeout(timer)
+      controller?.abort()
+      if (batchRunning.value) batch.value!.status = 'paused'
       notice.value = '其他标签页更新了本地数据。请刷新当前页面后继续，避免使用旧订单状态'
       storageError.value = notice.value
     }
-  })
+  }
+  window.addEventListener('storage', onStorage)
+  onBeforeUnmount(() => { window.removeEventListener('storage', onStorage) })
 
   return {
     settings, orders, cards, plans, plan, kind, payment, active, target, selectedPlan, selectedCard,
+    repeatCount, batch, batchCompleted, batchRunning, batchPending, workflowLocked,
     busy, connecting, connected, plansLoading, progress, notice, storageError,
-    refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder,
+    refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder, resumeBatch, stopBatch,
   }
 }

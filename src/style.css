@@ -3003,6 +3003,59 @@ input::placeholder {
   }
 }
 
+.repeat-field {
+  margin-top: 24px;
+}
+
+.repeat-field input {
+  max-width: 150px;
+  font-size: 16px;
+}
+
+.batch-progress {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #faf9fd;
+}
+
+.batch-progress-heading {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.batch-progress-heading span,.batch-progress p {
+  color: #7e7891;
+  font-size: 12px;
+}
+
+.batch-progress progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 14px 0;
+  accent-color: var(--purple);
+}
+
+.batch-actions {
+  display: flex;
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.purchase-panel .plan-option {
+  min-height: 108px;
+  justify-content: center;
+}
+
+.page-footer {
+  justify-content: flex-end;
+}
+
 @media (prefers-reduced-motion:reduce) {
   *,*:before,*:after {
     animation: none !important;

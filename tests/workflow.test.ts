@@ -1,7 +1,7 @@
 import { createRenderer, defineComponent } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDesk } from '../src/composables/useDesk'
-import { defaultSettings, ORDERS_KEY, SETTINGS_KEY } from '../src/lib/storage'
+import { BATCH_KEY, defaultSettings, ORDERS_KEY, SETTINGS_KEY } from '../src/lib/storage'
 import { MIB } from '../src/types'
 
 const mocks = vi.hoisted(() => ({
@@ -44,13 +44,14 @@ beforeEach(() => {
   const settings = { ...defaultSettings(), xianyuUrl: 'https://xianyu.example.com', accessToken: 'jwt', rid: 'Example', targets: { 'monthly:temporary': '7' } }
   stored = new Map([[SETTINGS_KEY, JSON.stringify(settings)]])
   vi.stubGlobal('localStorage', { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value) } })
-  vi.stubGlobal('window', { addEventListener: vi.fn() })
+  vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
   vi.stubGlobal('navigator', { locks: { request: async (_name: string, _options: unknown, callback: (lock: object) => Promise<void>) => callback({}) } })
   mocks.cards.mockResolvedValue([{ id: 7, name: '临时月卡', type: 'data', enabled: true }])
   mocks.card.mockResolvedValue({ id: 7, name: '临时月卡', type: 'data', enabled: true, data_content: '' })
   mocks.loadPlans.mockResolvedValue([{ plan_id: 'gametools_monthly', title: '月卡', price: '6.9' }])
   mocks.loadPlan.mockResolvedValue({ title: '月卡', price: '6.9', alipay_id: 'alipay_monthly', weixin_id: 'weixin_monthly' })
-  mocks.createPayment.mockResolvedValue({ custom_order_id: 'order-1', pay_url: 'https://pay.example.com/code', amount: 6.9, title: '月卡' })
+  let orderNumber = 0
+  mocks.createPayment.mockImplementation(async () => ({ custom_order_id: `order-${++orderNumber}`, pay_url: `https://pay.example.com/code-${orderNumber}`, amount: 6.9, title: '月卡' }))
   mocks.preflightResource.mockResolvedValue(undefined)
   mocks.queryPayment.mockResolvedValue({ cdk: 'abcdefghijklmnopqrstuvwx', expiresAt: '2027-01-07T00:00:00Z' })
   mocks.redeem.mockResolvedValue(2 * MIB)
@@ -133,5 +134,194 @@ describe('购买到入库流程', () => {
     await desk.startOrder()
     expect(mocks.createPayment).toHaveBeenCalledTimes(1)
     expect(desk.notice.value).toContain('现有订单')
+  })
+})
+
+describe('指定次数循环补货', () => {
+  it('每单入库后才创建下一单，达到次数后停止', async () => {
+    const desk = await readyDesk()
+    desk.repeatCount.value = 3
+    await desk.startOrder()
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+    for (let completed = 1; completed <= 3; completed++) {
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(desk.batchCompleted.value).toBe(completed)
+      expect(mocks.createPayment).toHaveBeenCalledTimes(Math.min(completed + 1, 3))
+    }
+    expect(desk.batch.value?.status).toBe('done')
+    expect(desk.orders.value).toHaveLength(3)
+    expect(mocks.importCdk).toHaveBeenCalledTimes(3)
+    expect(mocks.importCdk.mock.invocationCallOrder[0]).toBeLessThan(mocks.createPayment.mock.invocationCallOrder[1])
+    expect(mocks.importCdk.mock.invocationCallOrder[1]).toBeLessThan(mocks.createPayment.mock.invocationCallOrder[2])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.createPayment).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(stored.get(BATCH_KEY)!)).toMatchObject({ total: 3, status: 'done' })
+  })
+
+  it('循环中的后续订单固定使用开始时的选项', async () => {
+    const desk = await readyDesk()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    desk.settings.rid = 'Other'
+    desk.target.value = '99'
+    desk.plan.value = 'annual'
+    desk.kind.value = 'exclusive'
+    desk.payment.value = 'weixin'
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.active.value?.id).toBe('order-2')
+    expect(desk.active.value?.snapshot).toMatchObject({ rid: 'Example', cardId: 7, plan: 'monthly', kind: 'temporary', payment: 'alipay' })
+    expect(mocks.loadPlan).toHaveBeenLastCalledWith('gametools_monthly', expect.any(AbortSignal))
+  })
+
+  it('第二单入库失败会暂停，恢复该单后继续剩余次数', async () => {
+    mocks.importCdk.mockResolvedValueOnce('inserted').mockRejectedValueOnce(new Error('写入失败')).mockResolvedValue('inserted')
+    const desk = await readyDesk()
+    desk.repeatCount.value = 3
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(desk.batch.value?.status).toBe('paused')
+    expect(desk.batchCompleted.value).toBe(1)
+    expect(desk.active.value?.id).toBe('order-2')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(mocks.createPayment).toHaveBeenCalledTimes(2)
+    await desk.resumeBatch()
+    expect(desk.batchCompleted.value).toBe(2)
+    expect(desk.active.value?.id).toBe('order-3')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.batch.value?.status).toBe('done')
+    expect(mocks.redeem).toHaveBeenCalledTimes(3)
+  })
+
+  it('等待付款时暂停与恢复不会重建已有订单', async () => {
+    const desk = await readyDesk()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    desk.pause()
+    expect(desk.batch.value?.status).toBe('paused')
+    expect(desk.active.value?.phase).toBe('paused')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocks.queryPayment).not.toHaveBeenCalled()
+    await desk.resumeBatch()
+    expect(desk.batchCompleted.value).toBe(1)
+    expect(desk.active.value?.id).toBe('order-2')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(2)
+  })
+
+  it('入库请求期间暂停，保存该单成功结果但不生成下一单', async () => {
+    let finishImport!: (result: string) => void
+    mocks.importCdk.mockImplementationOnce(() => new Promise(resolve => { finishImport = resolve }))
+    const desk = await readyDesk()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.active.value?.phase).toBe('importing')
+    desk.pause()
+    finishImport('inserted')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(desk.batch.value?.status).toBe('paused')
+    expect(desk.batchCompleted.value).toBe(1)
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+    await desk.resumeBatch()
+    expect(desk.active.value?.id).toBe('order-2')
+    expect(mocks.importCdk).toHaveBeenCalledTimes(1)
+  })
+
+  it('下单请求期间暂停仍保存已返回订单，恢复时先查询它', async () => {
+    let finishCreate!: (value: object) => void
+    mocks.createPayment.mockImplementationOnce(() => new Promise(resolve => { finishCreate = resolve }))
+    const desk = await readyDesk()
+    desk.repeatCount.value = 2
+    const pending = desk.startOrder()
+    await vi.advanceTimersByTimeAsync(0)
+    desk.pause()
+    finishCreate({ custom_order_id: 'order-first', pay_url: 'https://pay.example.com/first', amount: 6.9, title: '月卡' })
+    await pending
+    expect(desk.active.value?.id).toBe('order-first')
+    expect(desk.active.value?.phase).toBe('paused')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(mocks.queryPayment).not.toHaveBeenCalled()
+    await desk.resumeBatch()
+    expect(mocks.queryPayment).toHaveBeenCalledWith('order-first', expect.any(AbortSignal))
+  })
+
+  it('后续订单预检失败时暂停，恢复后只创建尚未创建的订单', async () => {
+    mocks.preflightResource.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('资源不可用')).mockResolvedValue(undefined)
+    const desk = await readyDesk()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.batchCompleted.value).toBe(1)
+    expect(desk.batch.value?.status).toBe('paused')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+    await desk.resumeBatch()
+    expect(mocks.createPayment).toHaveBeenCalledTimes(2)
+    expect(desk.active.value?.phase).toBe('waiting')
+  })
+
+  it('刷新后保留次数与进度，手动恢复后完成剩余订单', async () => {
+    const original = await readyDesk()
+    original.repeatCount.value = 3
+    await original.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    unmount?.()
+    const restored = await readyDesk()
+    expect(restored.batch.value?.status).toBe('paused')
+    expect(restored.batchCompleted.value).toBe(1)
+    expect(restored.repeatCount.value).toBe(3)
+    expect(restored.active.value?.phase).toBe('paused')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.createPayment).toHaveBeenCalledTimes(2)
+    expect(mocks.importCdk).toHaveBeenCalledTimes(1)
+    await restored.resumeBatch()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(restored.batch.value?.status).toBe('done')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(3)
+    expect(mocks.importCdk).toHaveBeenCalledTimes(3)
+  })
+
+  it('结束循环后恢复旧订单不会继续旧循环', async () => {
+    const desk = await readyDesk()
+    desk.repeatCount.value = 3
+    await desk.startOrder()
+    desk.stopBatch()
+    expect(desk.batch.value?.status).toBe('stopped')
+    await desk.resume()
+    expect(desk.active.value?.phase).toBe('done')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+  })
+
+  it('非整数或越界次数不创建订单', async () => {
+    const desk = await readyDesk()
+    for (const count of [0, -1, 1.5, 1001, NaN, Infinity]) {
+      desk.repeatCount.value = count
+      await desk.startOrder()
+      expect(desk.notice.value).toContain('1–1000')
+    }
+    expect(mocks.createPayment).not.toHaveBeenCalled()
+    expect(desk.batch.value).toBeNull()
+  })
+
+  it('循环运行时查看历史订单不会改变当前付款单', async () => {
+    const desk = await readyDesk()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    desk.selectOrder(desk.orders.value[1])
+    expect(desk.active.value?.id).toBe('order-2')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.batchCompleted.value).toBe(2)
+  })
+
+  it('付款等待超时会暂停整个循环', async () => {
+    mocks.queryPayment.mockResolvedValue(null)
+    const desk = await readyDesk()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    vi.setSystemTime(Date.now() + 41 * 60 * 1000)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.batch.value?.status).toBe('paused')
+    expect(desk.active.value?.phase).toBe('paused')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
   })
 })

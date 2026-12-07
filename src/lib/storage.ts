@@ -1,7 +1,8 @@
-import type { Order, Settings } from '../types'
+import type { Batch, Order, Settings } from '../types'
 
 export const SETTINGS_KEY = 'mirror-desk:settings:v1'
 export const ORDERS_KEY = 'mirror-desk:orders:v1'
+export const BATCH_KEY = 'mirror-desk:batch:v1'
 
 export function defaultSettings(): Settings {
   return {
@@ -44,6 +45,30 @@ export function persistSettings(settings: Settings) {
 
 export function persistOrders(orders: Order[]) {
   localStorage.setItem(ORDERS_KEY, JSON.stringify(orders))
+}
+
+export function readBatch(): Batch | null {
+  const raw = localStorage.getItem(BATCH_KEY)
+  if (!raw) return null
+  const parsed = JSON.parse(raw) as Batch | null
+  if (parsed === null) return null
+  if (typeof parsed !== 'object' || typeof parsed.id !== 'string' || !parsed.id
+    || !Number.isInteger(parsed.total) || parsed.total < 1 || parsed.total > 1000
+    || !['running', 'paused', 'done', 'stopped'].includes(parsed.status)
+    || !parsed.snapshot || typeof parsed.snapshot.xianyuUrl !== 'string'
+    || !Number.isInteger(parsed.snapshot.cardId) || parsed.snapshot.cardId < 1
+    || typeof parsed.snapshot.rid !== 'string'
+    || !['monthly', 'quarterly', 'annual'].includes(parsed.snapshot.plan)
+    || !['temporary', 'exclusive'].includes(parsed.snapshot.kind)
+    || !['alipay', 'weixin'].includes(parsed.snapshot.payment)) {
+    throw new Error('本地补货任务格式无效，请保留原始数据后处理')
+  }
+  if (parsed.status === 'running') parsed.status = 'paused'
+  return parsed
+}
+
+export function persistBatch(batch: Batch | null) {
+  localStorage.setItem(BATCH_KEY, JSON.stringify(batch))
 }
 
 export function normalizeBase(value: string): string {
