@@ -17,17 +17,18 @@
 - 输入 1–1000 次下单次数，逐单付款、下载与入库，成功后自动创建下一单，达到次数后停止。
 - 闲鱼连接可选。未配置、未连接、未选卡券或服务不可用时，跳过录入，CDK 仍保存在本地，循环继续。
 - CDK 列表支持按 CDK、订单号、RID、套餐或卡券名查询，按录入状态筛选，复制与导出 TXT；刷新或重启浏览器后仍可查询。
+- 支持 EO Makers：Vue 静态页面与 `edge-functions` 同仓库部署，无需手动创建独立 Worker。
 - 打包生成包含全部静态资源的单文件 EdgeOne 边缘函数，可直接粘贴部署。
 
 ## 架构与边界
 
-界面与业务编排都运行在浏览器。当前官方 API 没有向任意来源开放 CORS，因此**仅上传静态文件不能完成整个流程**。本项目附带无状态 EO Worker，负责：
+界面、配置、CDK 列表和循环控制都运行在浏览器。当前官方 API 没有向任意来源开放 CORS，因此**仅上传静态文件不能完成整个流程**。项目在 EO Makers 中将 Vue 网页与少量无状态 Edge Functions 一起部署：
 
-1. 托管打包后的 HTML、JS、CSS。
-2. 只转发白名单内的 Mirror 酱套餐、下单、查询与资源预检接口。
-3. 根据 RID 与 CDK 获取官方资源链接，发送 Range，并截取指定长度的真实资源流；完成后取消上游剩余流。
+1. Makers 静态托管打包后的 HTML、JS、CSS。
+2. `/bridge/*` 由同项目的 Edge Functions 响应，只转发白名单内的 Mirror 酱套餐、下单、查询与资源预检接口。
+3. 首次下载由浏览器发起，Edge Functions 获取官方资源链接，发送 Range 并限制资源流长度，浏览器读取目标长度后继续自己的流程。
 
-Worker 没有数据库、不持久保存 CDK、不代理任意 URL，也不接收闲鱼 JWT。闲鱼登录与卡券管理由浏览器直接访问用户填写的系统地址。
+函数并非在浏览器中执行；它与网页同属一个 Makers 项目，运行于 EO 边缘节点，用于解决官方接口的跨域限制。无需单独购买、部署或维护一台服务器。函数没有数据库、不持久保存 CDK、不代理任意 URL，也不接收闲鱼 JWT。闲鱼登录与卡券管理由浏览器直接访问用户填写的系统地址。独立 Worker 仍作为另一种部署方式保留。
 
 ```mermaid
 sequenceDiagram
@@ -73,9 +74,30 @@ npm run preview
 
 `preview` 使用 Node 模拟 EO Worker 的 FetchEvent，直接执行构建的 `deploy/edgeone-worker.js`，默认地址 `http://127.0.0.1:4173`。开发 / 预览服务仅监听本机。
 
-## 部署到 EO Worker
+## 部署到 EO Makers（推荐）
 
-这里指 EdgeOne 的**边缘函数**，使用 `addEventListener('fetch', ...)`，不是 EdgeOne Pages 的 Pages Functions。
+在 Makers 中导入本 GitHub 仓库，选择 `main` 分支。构建设置：
+
+- 框架预设：`Vite`
+- 根目录：`./`
+- 输出目录：`dist`
+- 构建命令：`npm run build`
+- 安装命令：`npm ci`
+- Node.js：`24.11.0`，仓库 `edgeone.json` 已固定该版本与构建参数。
+
+不需要手动粘贴 Worker，不需要数据库、KV 或环境变量。前端默认访问同源 `/bridge/mirror` 和 `/bridge/redeem`。
+
+仓库中的 `edge-functions/bridge/[[path]].js` 使用 Makers 的默认 `onRequest(context)` 入口，自动匹配 `/bridge/*`。构建命令会将共用网关编译为普通 JavaScript，再由 Makers 与 Vite 静态资源一同部署。不要给该项目添加将所有请求重写到 `index.html` 的规则，否则可能覆盖函数路由。
+
+部署完成后，访问站点的 `/bridge/mirror/api/misc/plan`，应返回官方套餐 JSON；如果是 HTML 或 404，说明函数没有随静态资源部署，请核对构建日志及函数列表。前端本地数据仍仅保存于访问站点的当前浏览器。
+
+**直接上传：** `npm run build` 生成的 `dist/` 内已包含全部静态资源、独立可执行的 `edge-functions/bridge/[[path]].js` 和响应头配置 `edgeone.json`。将 `dist/` 的内容作为上传根目录，保留 `edge-functions` 文件夹，即可在 Makers 的直接上传项目中使用。
+
+**验证范围：** 本地构建会对源码路由及独立打包路由执行套餐转发、同源校验、路径白名单和受限下载检查。GitHub CI 验证构建；实际 Makers 账户中的线上部署仍需在控制台完成并访问上述接口验收。
+
+## 部署到独立 EO Worker（可选）
+
+这里指独立**边缘函数**，使用 `addEventListener('fetch', ...)`。EO Makers 用户使用上面的同项目部署方式即可。
 
 1. 执行 `npm ci && npm run build`。
 2. 在 EdgeOne 控制台为自己的站点创建边缘函数。
@@ -187,6 +209,8 @@ GitHub Actions 在推送 / PR 时执行检查、测试和构建，并上传 `edg
 - [Mirror 酱集成文档](https://github.com/MirrorChyan/docs/blob/main/Integration.md)
 - [EdgeOne addEventListener](https://edgeone.ai/document/52683)
 - [EdgeOne 边缘函数介绍](https://edgeone.ai/document/162227908259442688)
+- [EO Makers Edge Functions](https://cloud.tencent.com/document/product/1552/127416)
+- [EO Makers 构建指南](https://cloud.tencent.com/document/product/1552/127392)
 
 ## 许可证
 

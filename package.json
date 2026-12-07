@@ -6,7 +6,7 @@
   "license": "AGPL-3.0-only",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "vue-tsc --noEmit && vite build && node scripts/build-worker.mjs",
+    "build": "vue-tsc --noEmit && vite build && node scripts/build-worker.mjs && node scripts/build-makers.mjs && node scripts/check-makers.mjs",
     "test": "vitest run",
     "preview": "node scripts/serve-worker.mjs",
     "check": "vue-tsc --noEmit"
