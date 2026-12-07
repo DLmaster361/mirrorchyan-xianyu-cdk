@@ -185,6 +185,8 @@ npm run preview
 
 EO 运行时不支持直接构造 `ReadableStream`，因此网关只读取上游已有的响应流，收齐后使用 `Uint8Array` 构造响应。读取失败时在返回资源字节前生成 JSON 错误，区分 `resource_query`（获取资源地址）、`download_request`（连接下载服务器）和 `download_read`（读取数据），不暴露 CDK 或签名链接。失败后从当前订单点击「继续处理」，不会重新下单或再次付款。
 
+EO 的 `ReadableStreamDefaultReader` 可返回 `ArrayBuffer`、`ArrayBufferView` 或字符串，网关会先统一为原始字节，不能直接假设每块都有 `subarray()`。达到目标长度后的取消读取即使报错，也不会覆盖已成功接收的数据。
+
 “首次下载已触发”指成功完成了下载请求与目标字节接收。官方的核销及收益归属逻辑以官方后端为准，本工具没有独立的核销状态查询接口。首次请求可能已经触发官方状态变更，即使后续下载失败；重试可能再次请求资源。
 
 官方资源后端的 `RedirectToDownload` 会调用 `GetDistributeLocation`，后者向配置的 `DownloadValidationURL` 发送含 CDK、RID、来源、IP、版本和资源大小的 POST，通过后才返回资源跳转地址。版本接口只生成下载入口；HEAD 使用 `GetDownloadInfo`，不执行这段下载验证。本工具实际 GET 官方返回的入口并跟随跳转，再读取数据，不以版本查询、HEAD 或本地缓存命中代替首次下载。下载字节由浏览器读取后丢弃，不写入浏览器持久存储。公开仓库未包含该验证服务的分成结算实现，不能据此承诺账本入账或伪造核销回执。

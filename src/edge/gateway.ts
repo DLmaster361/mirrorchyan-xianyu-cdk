@@ -1,6 +1,7 @@
 import { MIB } from '../types.ts'
 import { PLATFORM_ID } from '../lib/platform.ts'
 import { telemetryBody } from './telemetry.ts'
+import { downloadChunkBytes } from './chunks.ts'
 
 const UPSTREAM = 'https://mirrorchyan.com'
 export const DOWNLOAD_HOST_SUFFIXES = ['mirrorchyan.com', 'mirrorchyan.cn', 'mirrorchyan.net', 'mirrorchyan.cloud']
@@ -129,21 +130,20 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
       while (received < target) {
         const { done, value } = await reader.read()
         if (done) break
-        const chunk = value.subarray(0, target - received)
+        const chunk = downloadChunkBytes(value).subarray(0, target - received)
         bytes.set(chunk, received)
         received += chunk.byteLength
       }
     } finally {
-      const cancellation = reader.cancel().catch(() => {})
       abort()
-      await cancellation
+      try { await reader.cancel() } catch {}
     }
     if (received !== target) return downloadFailure(stage, `下载数据提前结束：收到 ${received} 字节，预期 ${target} 字节`)
     return new Response(bytes, {
       headers: { ...safeHeaders(), 'Content-Type': 'application/octet-stream', 'Content-Length': String(target), 'X-Mirror-Target-Bytes': String(target) },
     })
   } catch (error) {
-    const known = error instanceof Error && /可信域名|下载跳转/.test(error.message) ? error.message : ''
+    const known = error instanceof Error && /可信域名|下载跳转|下载数据块/.test(error.message) ? error.message : ''
     return downloadFailure(stage, known || (request.signal?.aborted ? '操作已暂停' : timedOut ? '连接超时，请继续处理当前订单' : '连接失败或数据中断，请继续处理当前订单'))
   } finally {
     cleanup()

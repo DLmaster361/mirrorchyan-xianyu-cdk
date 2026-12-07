@@ -178,4 +178,28 @@ describe('受限官方接口网关', () => {
     expect(failure.message).toContain('7002')
     expect(failure.message).not.toMatch(/abcdefghijklmnopqrstuvwx|signed.example/)
   })
+  it('读取 EO 返回的 ArrayBuffer 数据块', async () => {
+    const payload = new Uint8Array(MIB).fill(0x5a)
+    const reader = { read: vi.fn().mockResolvedValueOnce({ done: false, value: payload.buffer }), cancel: vi.fn().mockResolvedValue('closed') }
+    const download = { ok: true, status: 206, headers: new Headers({ 'Content-Type': 'application/zip', 'Content-Length': String(MIB), 'Content-Range': `bytes 0-${MIB - 1}/${10 * MIB}` }), body: { getReader: () => reader } } as unknown as Response
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ code: 0, data: { url: 'https://mirrorchyan.com/api/resources/download/array-buffer', filesize: 10 * MIB } })).mockResolvedValueOnce(download)
+    const response = await handleGateway(request(), fetcher)
+    expect(response.status).toBe(200)
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(payload)
+  })
+  it.each(['throws', 'string', 'rejects'])('达到目标后取消读取返回 %s 时不覆盖成功结果', async mode => {
+    const payload = new Uint8Array(MIB).fill(0x50)
+    const cancel = vi.fn().mockImplementation(() => {
+      if (mode === 'throws') throw new Error('stream already closed')
+      if (mode === 'rejects') return Promise.reject(new Error('stream closed'))
+      return 'closed'
+    })
+    const reader = { read: vi.fn().mockResolvedValueOnce({ done: false, value: payload.buffer }), cancel }
+    const responseBody = { ok: true, status: 206, headers: new Headers({ 'Content-Type': 'application/zip', 'Content-Range': `bytes 0-${MIB - 1}/${10 * MIB}` }), body: { getReader: () => reader } } as unknown as Response
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ code: 0, data: { url: 'https://mirrorchyan.com/api/resources/download/close-test', filesize: 10 * MIB } })).mockResolvedValueOnce(responseBody)
+    const response = await handleGateway(request(), fetcher)
+    expect(response.status).toBe(200)
+    expect((await response.arrayBuffer()).byteLength).toBe(MIB)
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
 })
