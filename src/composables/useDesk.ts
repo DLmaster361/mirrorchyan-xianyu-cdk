@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { Batch, Card, CardKind, Order, Payment, Plan, PlanKey, Snapshot } from '../types'
 import { targetKey } from '../types'
 import { defaultSettings, normalizeBase, persistBatch, persistOrders, persistSettings, readBatch, readOrders, readSettings } from '../lib/storage'
@@ -36,6 +36,8 @@ export function useDesk() {
   const connecting = ref(false)
   const plansLoading = ref(false)
   const connected = ref(false)
+  const connectionError = ref('')
+  const connectionLabel = computed(() => connecting.value ? '连接中' : connected.value ? '已连接' : !settings.xianyuUrl.trim() ? '未配置' : connectionError.value ? '连接失败' : '未连接')
   const progress = ref(0)
   const configError = computed(() => configurationError(settings))
   const configReady = computed(() => !configError.value)
@@ -57,6 +59,8 @@ export function useDesk() {
   let timer: ReturnType<typeof setTimeout> | undefined
   let pollingStarted = 0
   let disposed = false
+  let connectionAttempt = 0
+  let connectionPending: Promise<void> | undefined
 
   function save() {
     if (storageError.value) throw new Error(storageError.value)
@@ -65,7 +69,12 @@ export function useDesk() {
   }
 
   watch(settings, () => { if (!storageError.value) { try { save() } catch {} } }, { deep: true })
-  watch(() => settings.xianyuUrl, () => { connected.value = false; cards.value = [] })
+  watch(() => settings.xianyuUrl, () => {
+    connectionAttempt++
+    connected.value = false
+    cards.value = []
+    connectionError.value = ''
+  }, { flush: 'sync' })
 
   function record(order: Order, text: string) {
     order.events.push({ at: new Date().toISOString(), text })
@@ -87,31 +96,51 @@ export function useDesk() {
     finally { plansLoading.value = false }
   }
 
-  async function connect(username = '', password = '') {
+  function connect(username = '', password = ''): Promise<void> {
+    if (connectionPending) return connectionPending
+    const attempt = ++connectionAttempt
     connecting.value = true
-    notice.value = ''
-    try {
-      if (storageError.value) throw new Error(storageError.value)
-      settings.xianyuUrl = normalizeBase(settings.xianyuUrl)
-      const client = new XianyuClient(settings)
-      if (username || password) {
-        if (!username || !password) throw new Error('请输入完整的闲鱼系统账号和密码')
-        await client.login(username, password)
-      }
-      if (!settings.accessToken) throw new Error('请登录闲鱼系统或填写访问令牌')
-      cards.value = await client.cards()
-      connected.value = true
-      save()
-      notice.value = `连接成功，找到 ${cards.value.length} 个批量数据卡券`
-    } catch (error) { connected.value = false; fail(undefined, error) }
-    finally { connecting.value = false }
+    connected.value = false
+    cards.value = []
+    connectionError.value = ''
+    connectionPending = Promise.resolve().then(async () => {
+      try {
+        if (storageError.value) throw new Error(storageError.value)
+        const capture = { ...settings, xianyuUrl: normalizeBase(settings.xianyuUrl) }
+        const client = new XianyuClient(capture)
+        if (username || password) {
+          if (!username || !password) throw new Error('请输入完整的闲鱼系统账号和密码')
+          await client.login(username, password)
+        }
+        if (!capture.accessToken && !capture.refreshToken) throw new Error('请登录闲鱼系统或填写访问令牌')
+        const result = await client.cards()
+        if (disposed || attempt !== connectionAttempt) return
+        settings.xianyuUrl = capture.xianyuUrl
+        settings.accessToken = capture.accessToken
+        settings.refreshToken = capture.refreshToken
+        cards.value = result
+        connected.value = true
+        save()
+      } catch (error) {
+        if (!disposed && attempt === connectionAttempt) {
+          connected.value = false
+          cards.value = []
+          connectionError.value = error instanceof Error ? error.message : '连接失败'
+        }
+      } finally { connecting.value = false; connectionPending = undefined }
+    })
+    return connectionPending
   }
+
+  onMounted(() => { if (settings.xianyuUrl.trim() && !storageError.value) void connect() })
 
   function disconnect() {
     if (workflowLocked.value) return
+    connectionAttempt++
     settings.accessToken = ''
     settings.refreshToken = ''
     connected.value = false
+    connectionError.value = ''
     cards.value = []
     save()
   }
@@ -140,7 +169,7 @@ export function useDesk() {
   }
 
   async function startOrder() {
-    if (busy.value) return
+    if (busy.value || connecting.value) return
     if (batchPending.value) { notice.value = '请先继续或结束现有订单的补货任务'; return }
     const unfinished = orders.value.find(order => !isComplete(order) && order.phase !== 'paused')
     if (unfinished) { selectedOrderId.value = unfinished.id; notice.value = '请先完成或暂停现有订单，再创建新订单'; return }
@@ -183,6 +212,7 @@ export function useDesk() {
               capture.localOnly = true
               task.snapshot.localOnly = true
               connected.value = false
+              connectionError.value = '闲鱼服务不可用，请重新连接'
             }
           }
         }
@@ -282,6 +312,7 @@ export function useDesk() {
             skipImport = true
             order.importIssue = error.uncertain ? 'uncertain' : 'unavailable'
             connected.value = false
+            connectionError.value = '闲鱼服务不可用，请重新连接'
           }
         }
         if (skipImport) {
@@ -316,7 +347,7 @@ export function useDesk() {
   }
 
   async function resumeBatch() {
-    if (!batch.value || !batchPending.value || busy.value || storageError.value) return
+    if (!batch.value || !batchPending.value || busy.value || connecting.value || storageError.value) return
     batch.value.status = 'running'
     save()
     const pending = batchOrders.value.find(order => !isComplete(order))
@@ -325,7 +356,7 @@ export function useDesk() {
   }
 
   async function resume(order = active.value) {
-    if (!order || busy.value || isComplete(order)) return
+    if (!order || busy.value || connecting.value || isComplete(order)) return
     if (storageError.value) { notice.value = storageError.value; return }
     if (batchRunning.value && order.batchId !== batch.value?.id) return
     if (batchPending.value && order.batchId === batch.value?.id) batch.value!.status = 'running'
@@ -364,7 +395,7 @@ export function useDesk() {
     settings, orders, cards, plans, plan, kind, payment, active, target, selectedPlan, selectedCard,
     repeatCount, batch, batchCompleted, batchRunning, batchPending, workflowLocked, localOnly,
     configError, configReady, paymentRefreshVersion,
-    busy, connecting, connected, plansLoading, progress, notice, storageError,
+    busy, connecting, connected, connectionError, connectionLabel, plansLoading, progress, notice, storageError,
     refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder, resumeBatch, stopBatch,
   }
 }

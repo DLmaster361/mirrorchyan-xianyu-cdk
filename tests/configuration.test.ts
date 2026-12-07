@@ -14,6 +14,16 @@ describe('必填配置与站内导航', () => {
     expect(html).toContain('请输入资源标识符')
     expect(html).toContain('请输入闲鱼系统的 HTTP(S) 根地址')
     expect(html).not.toMatch(/例如|AUTO_MAS|127\.0\.0\.1|localhost/)
+    expect(html).not.toContain('本地存储')
+    expect(html).not.toContain('配置自动保存在')
+    expect(html).not.toContain('target-monthly-temporary')
+  })
+  it('只有连接成功后才显示录入目标及卡券类型', async () => {
+    const html = await renderToString(createSSRApp(SettingsPanel, {
+      settings: defaultSettings(), cards: [], connecting: false, connected: true, locked: false, configError: '', connectionLabel: '已连接',
+    }))
+    expect(html).toContain('target-monthly-temporary')
+    expect(html).toContain('target-annual-exclusive')
   })
   it('只填写 RID 即可完成配置，闲鱼、OS、Arch 均可留空', () => {
     expect(configurationError(defaultSettings())).toContain('RID')

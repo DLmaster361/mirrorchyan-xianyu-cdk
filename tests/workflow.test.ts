@@ -375,6 +375,80 @@ describe('指定次数循环补货', () => {
 })
 
 describe('闲鱼可选与本地 CDK 查询', () => {
+  it('进入页面自动读取已配置系统的卡券，不必再次手动连接', async () => {
+    const desk = mountDesk()
+    expect(desk.connecting.value).toBe(true)
+    expect(desk.connectionLabel.value).toBe('连接中')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.cards).toHaveBeenCalledTimes(1)
+    expect(mocks.login).not.toHaveBeenCalled()
+    expect(desk.connected.value).toBe(true)
+    expect(desk.connectionLabel.value).toBe('已连接')
+    expect(desk.cards.value).toHaveLength(1)
+  })
+
+  it('自动连接和手动连接共用同一请求，连接期间不创建订单', async () => {
+    let finish!: (cards: object[]) => void
+    mocks.cards.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const desk = mountDesk()
+    const pending = desk.connect()
+    await vi.advanceTimersByTimeAsync(0)
+    await desk.startOrder()
+    expect(mocks.createPayment).not.toHaveBeenCalled()
+    finish([{ id: 7, name: '库存', type: 'data', enabled: true }])
+    await pending
+    expect(desk.connected.value).toBe(true)
+    expect(mocks.cards).toHaveBeenCalledTimes(1)
+  })
+
+  it('自动连接失败显示失败原因、清空卡券，不暂停补货任务或冒充已连接', async () => {
+    mocks.cards.mockRejectedValue(new XianyuUnavailableError('闲鱼服务连接失败'))
+    const desk = mountDesk()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(desk.connected.value).toBe(false)
+    expect(desk.connectionLabel.value).toBe('连接失败')
+    expect(desk.connectionError.value).toContain('闲鱼服务连接失败')
+    expect(desk.cards.value).toEqual([])
+    expect(desk.notice.value).toBe('')
+    expect(desk.localOnly.value).toBe(true)
+  })
+
+  it('未配置闲鱼时不发起连接', async () => {
+    stored.set(SETTINGS_KEY, JSON.stringify({ ...defaultSettings(), rid: 'Example' }))
+    const desk = mountDesk()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(desk.connectionLabel.value).toBe('未配置')
+    expect(desk.connecting.value).toBe(false)
+    expect(mocks.cards).not.toHaveBeenCalled()
+  })
+
+  it('有地址但无凭据时提示登录，修正后能够重新连接', async () => {
+    const settings = JSON.parse(stored.get(SETTINGS_KEY)!)
+    settings.accessToken = ''
+    stored.set(SETTINGS_KEY, JSON.stringify(settings))
+    const desk = mountDesk()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(desk.connectionError.value).toContain('访问令牌')
+    expect(mocks.cards).not.toHaveBeenCalled()
+    desk.settings.accessToken = 'updated-jwt'
+    await desk.connect()
+    expect(desk.connected.value).toBe(true)
+    expect(mocks.cards).toHaveBeenCalledTimes(1)
+  })
+
+  it('旧地址请求延迟返回时不覆盖用户已修改的地址与连接状态', async () => {
+    let finish!: (cards: object[]) => void
+    mocks.cards.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const desk = mountDesk()
+    await vi.advanceTimersByTimeAsync(0)
+    desk.settings.xianyuUrl = 'https://new.example.com'
+    finish([{ id: 7, name: '旧库存', type: 'data', enabled: true }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(desk.settings.xianyuUrl).toBe('https://new.example.com')
+    expect(desk.connected.value).toBe(false)
+    expect(desk.cards.value).toEqual([])
+  })
+
   it('闲鱼未填写时仍完成循环，CDK 保存本地且不访问闲鱼', async () => {
     stored.set(SETTINGS_KEY, JSON.stringify({ ...defaultSettings(), rid: 'Example' }))
     const desk = mountDesk()

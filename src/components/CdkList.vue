@@ -58,7 +58,7 @@ function exportCdks() {
     <ul v-else class="cdk-records">
       <li v-for="order in matches" :key="order.id">
         <div class="cdk-record-top"><code>{{ order.cdk }}</code><button class="icon-button" :aria-label="`复制 CDK ${order.id}`" @click="copy(order.cdk!, order.id)"><Check v-if="copied === order.id" :size="16" /><Clipboard v-else :size="16" /></button><span class="status-badge" :class="cdkStatus(order)">{{ CDK_STATUS_LABELS[cdkStatus(order)] }}</span></div>
-        <div class="cdk-record-meta"><span>{{ PLAN_LABELS[order.snapshot.plan] }} · {{ KIND_LABELS[order.snapshot.kind] }}</span><span>RID {{ order.snapshot.rid }}</span><span>{{ date(order.paidAt || order.createdAt) }}</span></div>
+        <div class="cdk-record-meta"><span>{{ PLAN_LABELS[order.snapshot.plan] }}<template v-if="!order.snapshot.localOnly"> · {{ KIND_LABELS[order.snapshot.kind] }}</template></span><span>RID {{ order.snapshot.rid }}</span><span>{{ date(order.paidAt || order.createdAt) }}</span></div>
         <div class="cdk-record-meta"><span>订单 {{ order.id }}</span><span v-if="order.expiresAt">到期 {{ date(order.expiresAt) }}</span><span v-if="order.importedAt">{{ order.snapshot.cardName }}</span></div>
       </li>
     </ul>

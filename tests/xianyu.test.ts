@@ -30,6 +30,20 @@ beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('闲鱼卡券写入与恢复', () => {
+  it('读取卡券遇到过期访问令牌时自动刷新，再确认连接成功', async () => {
+    const settings = { ...defaultSettings(), xianyuUrl: 'https://xianyu.example.com', accessToken: 'expired-access', refreshToken: 'saved-refresh' }
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ success: false, message: '登录已失效' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ success: true, token: 'new-access', refresh_token: 'new-refresh' }))
+      .mockResolvedValueOnce(Response.json({ list: [{ id: 7, name: '库存', type: 'data', enabled: true }] }))
+    vi.stubGlobal('fetch', fetcher)
+    expect(await new XianyuClient(settings).cards()).toHaveLength(1)
+    expect(fetcher.mock.calls[1][0]).toBe('https://xianyu.example.com/api/v1/auth/refresh')
+    expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Authorization')).toBe('Bearer saved-refresh')
+    expect(new Headers(fetcher.mock.calls[2][1]?.headers).get('Authorization')).toBe('Bearer new-access')
+    expect(settings.accessToken).toBe('new-access')
+    expect(settings.refreshToken).toBe('new-refresh')
+  })
   it('只更新库存内容与凭据，保留卡券配置', async () => {
     const mock = setup({ id: 7, name: '原名', type: 'data', enabled: true, data_content: 'A\nB\nC\nD' })
     expect(await mock.client.importCdk(order)).toBe('inserted')
