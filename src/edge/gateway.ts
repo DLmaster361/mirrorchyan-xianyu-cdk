@@ -161,6 +161,10 @@ export async function handleGateway(request: Request, fetcher: Fetcher = fetch):
       ...edgeFetchOptions(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20_000) : undefined),
       redirect: 'error', headers: { Accept: 'application/json' },
     })
+    if (!response.headers.get('Content-Type')?.toLowerCase().includes('json')) {
+      await response.body?.cancel()
+      return jsonFailure(`Mirror 酱官方接口返回了非 JSON 内容（HTTP ${response.status}）`, response.ok ? 502 : response.status)
+    }
     return new Response(response.body, {
       status: response.status, headers: { ...safeHeaders(), 'Content-Type': response.headers.get('Content-Type') || 'application/json' },
     })

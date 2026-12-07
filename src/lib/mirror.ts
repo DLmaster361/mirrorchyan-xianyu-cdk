@@ -1,6 +1,7 @@
 import type { Order, Plan, PlanDetail, Payment, Snapshot } from '../types'
 import { MIB } from '../types'
 import { requestJson } from './http'
+import { nonJsonError, previewRequestUrl } from './preview'
 
 const base = (import.meta.env.VITE_MIRROR_BASE || '/bridge/mirror').replace(/\/$/, '')
 const redeemUrl = import.meta.env.VITE_REDEEM_URL || '/bridge/redeem'
@@ -56,13 +57,13 @@ export async function redeem(order: Order, signal: AbortSignal, onProgress: (byt
   const timeout = setTimeout(abort, 60_000)
   try {
     const { rid, os, arch, channel, downloadMiB } = order.snapshot
-    const response = await fetch(redeemUrl, {
+    const response = await fetch(previewRequestUrl(redeemUrl), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ rid, os, arch, channel, bytes: downloadMiB * MIB, cdk: order.cdk }),
-      signal: controller.signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+      signal: controller.signal, credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer',
     })
     if (!response.ok) {
-      const failure = await response.json().catch(() => ({}))
+      const failure = await response.json().catch(() => { throw new Error(nonJsonError(redeemUrl, response.status)) })
       throw new Error(failure.message || `首次下载失败（HTTP ${response.status}）`)
     }
     const target = Number(response.headers.get('X-Mirror-Target-Bytes'))

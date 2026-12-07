@@ -1,3 +1,5 @@
+import { nonJsonError, previewRequestUrl } from './preview'
+
 export async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const controller = new AbortController()
   const abort = () => controller.abort(init.signal?.reason)
@@ -5,9 +7,9 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
   if (init.signal?.aborted) abort()
   const timeout = setTimeout(() => controller.abort(), 25_000)
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' })
+    const response = await fetch(previewRequestUrl(url), { ...init, signal: controller.signal, cache: 'no-store', credentials: 'same-origin', referrerPolicy: 'no-referrer' })
     let data: T & { message?: string; msg?: string }
-    try { data = await response.json() } catch { throw new Error(`接口返回了非 JSON 内容（HTTP ${response.status}）`) }
+    try { data = await response.json() } catch { throw new Error(nonJsonError(url, response.status)) }
     if (!response.ok) throw new Error(data.message || data.msg || `请求失败（HTTP ${response.status}）`)
     return data
   } catch (error) {

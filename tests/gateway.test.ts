@@ -97,6 +97,18 @@ describe('受限官方接口网关', () => {
     const response = await handleGateway(request(), fetcher)
     expect(await response.text()).not.toContain('secret-cdk')
   })
+  it('本站预览凭据不会转发到官方接口', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ec: 200, data: {} }))
+    await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/misc/plan?eo_token=secret&eo_time=123', { headers: { Cookie: 'preview=secret' } }), fetcher)
+    expect(String(fetcher.mock.calls[0][0])).not.toContain('secret')
+    expect(fetcher.mock.calls[0][1]?.headers).toEqual({ Accept: 'application/json' })
+  })
+  it('官方非 JSON 401 与 Makers 平台 HTML 401 可区分', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('<html>Unauthorized</html>', { status: 401, headers: { 'Content-Type': 'text/html' } }))
+    const response = await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/misc/plan'), fetcher)
+    expect(response.status).toBe(401)
+    expect((await response.json()).message).toContain('Mirror 酱官方接口')
+  })
   it('没有 AbortSignal.timeout 时仍转发接口并设置 EO 超时', async () => {
     vi.stubGlobal('AbortSignal', undefined)
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ec: 200, data: {} }))
