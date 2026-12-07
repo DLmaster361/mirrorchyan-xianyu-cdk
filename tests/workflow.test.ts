@@ -53,7 +53,7 @@ beforeEach(() => {
   mocks.loadPlans.mockResolvedValue([{ plan_id: 'gametools_monthly', title: '月卡', price: '6.9' }])
   mocks.loadPlan.mockResolvedValue({ title: '月卡', price: '6.9', alipay_id: 'alipay_monthly', weixin_id: 'weixin_monthly' })
   let orderNumber = 0
-  mocks.createPayment.mockImplementation(async () => ({ custom_order_id: `order-${++orderNumber}`, pay_url: `https://pay.example.com/code-${orderNumber}`, amount: 6.9, title: '月卡' }))
+  mocks.createPayment.mockImplementation(async () => ({ custom_order_id: `order-${++orderNumber}`, pay_url: `https://pay.example.com/code-${orderNumber}`, amount: 690, title: '月卡' }))
   mocks.preflightResource.mockResolvedValue(undefined)
   mocks.queryPayment.mockResolvedValue({ cdk: 'abcdefghijklmnopqrstuvwx', expiresAt: '2027-01-07T00:00:00Z' })
   mocks.redeem.mockResolvedValue(2 * MIB)
@@ -66,6 +66,7 @@ describe('购买到入库流程', () => {
     const desk = await readyDesk()
     await desk.startOrder()
     expect(desk.active.value?.phase).toBe('waiting')
+    expect(desk.active.value?.amount).toBe(690)
     expect(mocks.redeem).not.toHaveBeenCalled()
     expect(mocks.importCdk).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(2000)
@@ -237,7 +238,7 @@ describe('指定次数循环补货', () => {
     const pending = desk.startOrder()
     await vi.advanceTimersByTimeAsync(0)
     desk.pause()
-    finishCreate({ custom_order_id: 'order-first', pay_url: 'https://pay.example.com/first', amount: 6.9, title: '月卡' })
+    finishCreate({ custom_order_id: 'order-first', pay_url: 'https://pay.example.com/first', amount: 690, title: '月卡' })
     await pending
     expect(desk.active.value?.id).toBe('order-first')
     expect(desk.active.value?.phase).toBe('paused')

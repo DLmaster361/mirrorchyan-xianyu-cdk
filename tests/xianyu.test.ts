@@ -5,7 +5,7 @@ import { defaultSettings } from '../src/lib/storage'
 import type { Card, Order } from '../src/types'
 
 const order: Order = {
-  id: 'test-order', createdAt: '2026-12-07T00:00:00Z', title: '月卡', amount: 6.9, payUrl: '', phase: 'importing',
+  id: 'test-order', createdAt: '2026-12-07T00:00:00Z', title: '月卡', amount: 690, payUrl: '', phase: 'importing',
   cdk: 'test-cdk-abcdefgh12345678', redeemedAt: '2026-12-07T00:01:00Z', events: [],
   snapshot: { xianyuUrl: 'https://xianyu.example.com', cardId: 7, cardName: '临时月卡', rid: 'Test', os: '', arch: '', channel: 'stable', downloadMiB: 2, plan: 'monthly', kind: 'temporary', payment: 'alipay' },
 }

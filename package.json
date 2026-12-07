@@ -11,7 +11,9 @@
     "preview": "node scripts/serve-worker.mjs",
     "check": "vue-tsc --noEmit"
   },
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "dependencies": {
     "@lucide/vue": "^1.88.0",
     "qrcode": "^1.5.4",
@@ -22,6 +24,7 @@
     "@types/qrcode": "^1.5.5",
     "@vitejs/plugin-vue": "^6.0.0",
     "esbuild": "^0.28.1",
+    "jsqr": "^1.4.0",
     "typescript": "^5.7.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2",

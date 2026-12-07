@@ -71,7 +71,7 @@ export interface Order {
   id: string
   batchId?: string
   createdAt: string
-  amount: number
+  amount: number // Official order amount, in fen (100 fen = 1 yuan).
   title: string
   payUrl: string
   phase: Phase

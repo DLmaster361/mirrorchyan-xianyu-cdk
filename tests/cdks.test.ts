@@ -3,7 +3,7 @@ import { CDK_STATUS_LABELS, cdkStatus, findCdkOrders, isComplete } from '../src/
 import type { Order } from '../src/types'
 
 const base: Order = {
-  id: 'order-local', cdk: 'LOCAL-ABC123', title: '月卡', createdAt: '2026-12-07T00:00:00Z', amount: 6.9, payUrl: '', phase: 'done',
+  id: 'order-local', cdk: 'LOCAL-ABC123', title: '月卡', createdAt: '2026-12-07T00:00:00Z', amount: 690, payUrl: '', phase: 'done',
   snapshot: { localOnly: true, xianyuUrl: '', cardId: 0, cardName: '', rid: 'ExampleRID', os: '', arch: '', channel: 'stable', downloadMiB: 2, plan: 'monthly', kind: 'temporary', payment: 'alipay' },
   events: [], completedAt: '2026-12-07T00:01:00Z',
 }
