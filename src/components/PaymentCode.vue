@@ -3,10 +3,11 @@ import { computed, ref, watch } from 'vue'
 import { Clipboard, ExternalLink, QrCode } from '@lucide/vue'
 import { createPaymentQr, safePaymentLink } from '../lib/payment'
 
-const props = defineProps<{ value: string }>()
+const props = defineProps<{ value: string; refreshVersion?: number }>()
 const copied = ref(false)
 const copyError = ref('')
 const qr = computed(() => {
+  void props.refreshVersion
   try { return { image: createPaymentQr(props.value), error: '' } }
   catch { return { image: undefined, error: props.value ? '二维码生成失败，请使用支付链接' : '订单未返回支付链接' } }
 })
@@ -22,7 +23,7 @@ async function copyPaymentLink() {
 <template>
   <div class="payment-code">
     <div class="qr-frame">
-      <svg v-if="qr.image" :viewBox="`0 0 ${qr.image.size} ${qr.image.size}`" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mirror 酱官方订单支付二维码" shape-rendering="crispEdges" class="payment-qr">
+      <svg v-if="qr.image" :key="refreshVersion" :viewBox="`0 0 ${qr.image.size} ${qr.image.size}`" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mirror 酱官方订单支付二维码" shape-rendering="crispEdges" class="payment-qr">
         <rect width="100%" height="100%" fill="#ffffff" />
         <path :d="qr.image.path" fill="#17203a" />
       </svg>

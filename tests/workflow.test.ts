@@ -141,6 +141,38 @@ describe('购买到入库流程', () => {
 })
 
 describe('指定次数循环补货', () => {
+  it('补货期间更新当前二维码，暂停或结束后停止，且不创建重复订单', async () => {
+    mocks.queryPayment.mockResolvedValue(null)
+    const desk = await readyDesk()
+    await desk.startOrder()
+    const initial = desk.paymentRefreshVersion.value
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(desk.paymentRefreshVersion.value).toBe(initial + 2)
+    const paused = desk.paymentRefreshVersion.value
+    desk.pause()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(desk.paymentRefreshVersion.value).toBe(paused)
+    await desk.resumeBatch()
+    expect(desk.paymentRefreshVersion.value).toBe(paused + 1)
+    desk.stopBatch()
+    const stopped = desk.paymentRefreshVersion.value
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(desk.paymentRefreshVersion.value).toBe(stopped)
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+    expect(desk.active.value?.id).toBe('order-1')
+  })
+
+  it('补货完成后停止自动更新二维码', async () => {
+    const desk = await readyDesk()
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    const completed = desk.paymentRefreshVersion.value
+    expect(desk.batch.value?.status).toBe('done')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(desk.paymentRefreshVersion.value).toBe(completed)
+    expect(mocks.queryPayment).toHaveBeenCalledTimes(1)
+  })
+
   it('每单入库后才创建下一单，达到次数后停止', async () => {
     const desk = await readyDesk()
     desk.repeatCount.value = 3

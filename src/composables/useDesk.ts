@@ -5,6 +5,7 @@ import { defaultSettings, normalizeBase, persistBatch, persistOrders, persistSet
 import { createPayment, loadPlan, loadPlans, preflightResource, queryPayment, redeem } from '../lib/mirror'
 import { XianyuClient, XianyuUnavailableError } from '../lib/xianyu'
 import { isComplete } from '../lib/cdks'
+import { configurationError } from '../lib/configuration'
 
 export function useDesk() {
   const notice = ref('')
@@ -35,6 +36,9 @@ export function useDesk() {
   const plansLoading = ref(false)
   const connected = ref(false)
   const progress = ref(0)
+  const configError = computed(() => configurationError(settings))
+  const configReady = computed(() => !configError.value)
+  const paymentRefreshVersion = ref(0)
   const active = computed(() => orders.value.find(order => order.id === selectedOrderId.value))
   const batchOrders = computed(() => batch.value ? orders.value.filter(order => order.batchId === batch.value!.id) : [])
   const batchCompleted = computed(() => batchOrders.value.filter(isComplete).length)
@@ -112,6 +116,7 @@ export function useDesk() {
   }
 
   function snapshot(): Snapshot {
+    if (configError.value) throw new Error(configError.value)
     const card = selectedCard.value
     if (!/^[\w-]{1,120}$/.test(settings.rid.trim())) throw new Error('请填写有效的核销 RID')
     if (!Number.isInteger(settings.downloadMiB) || settings.downloadMiB < 1 || settings.downloadMiB > 5) throw new Error('首次下载长度必须为 1–5 MiB')
@@ -192,6 +197,7 @@ export function useDesk() {
         })
         orders.value.unshift(created)
         selectedOrderId.value = created.id
+        if (task.status === 'running' && !signal.aborted) paymentRefreshVersion.value++
         record(created, '订单已创建，付款后自动继续')
         if (!created.payUrl) throw new Error('支付接口未返回二维码链接。订单已保存，请通过官方查询付款情况后恢复此订单')
       })
@@ -222,6 +228,7 @@ export function useDesk() {
     const signal = controller.signal
     try {
       const paid = await queryPayment(order.id, signal)
+      if (!signal.aborted && batchRunning.value && order.phase === 'waiting') paymentRefreshVersion.value++
       if (paid) {
         order.cdk = paid.cdk
         order.expiresAt = paid.expiresAt
@@ -352,6 +359,7 @@ export function useDesk() {
   return {
     settings, orders, cards, plans, plan, kind, payment, active, target, selectedPlan, selectedCard,
     repeatCount, batch, batchCompleted, batchRunning, batchPending, workflowLocked, localOnly,
+    configError, configReady, paymentRefreshVersion,
     busy, connecting, connected, plansLoading, progress, notice, storageError,
     refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder, resumeBatch, stopBatch,
   }
