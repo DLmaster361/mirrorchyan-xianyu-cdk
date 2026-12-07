@@ -6,6 +6,7 @@ import { createPayment, loadPlan, loadPlans, preflightResource, queryPayment, re
 import { XianyuClient, XianyuUnavailableError } from '../lib/xianyu'
 import { isComplete } from '../lib/cdks'
 import { configurationError } from '../lib/configuration'
+import { trackOrder } from '../lib/telemetry'
 
 export function useDesk() {
   const notice = ref('')
@@ -199,7 +200,8 @@ export function useDesk() {
         selectedOrderId.value = created.id
         if (task.status === 'running' && !signal.aborted) paymentRefreshVersion.value++
         record(created, '订单已创建，付款后自动继续')
-        if (!created.payUrl) throw new Error('支付接口未返回二维码链接。订单已保存，请通过官方查询付款情况后恢复此订单')
+        void trackOrder('order_create', created)
+        if (!created.payUrl) throw new Error(result.html ? '官方返回支付页面，但未识别到付款码。订单号已保存，请核对支付响应' : '支付接口未返回付款码或支付页面。订单号已保存，请核对支付响应')
       })
       if (created?.phase === 'waiting' && task.status === 'running') {
         pollingStarted = Date.now()
@@ -230,11 +232,13 @@ export function useDesk() {
       const paid = await queryPayment(order.id, signal)
       if (!signal.aborted && batchRunning.value && order.phase === 'waiting') paymentRefreshVersion.value++
       if (paid) {
+        const firstConfirmation = !order.paidAt
         order.cdk = paid.cdk
         order.expiresAt = paid.expiresAt
         order.paidAt = new Date().toISOString()
         order.phase = signal.aborted ? 'paused' : 'paid'
         record(order, '官方已确认付款并返回 CDK')
+        if (firstConfirmation) void trackOrder('pay_success', order)
       }
     } catch (error) {
       if (!signal.aborted) notice.value = error instanceof Error ? error.message : '付款查询失败，将继续查询'

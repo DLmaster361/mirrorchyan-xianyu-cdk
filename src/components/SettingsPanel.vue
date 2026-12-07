@@ -29,10 +29,10 @@ function connect() { emit('connect', username.value, password.value); password.v
       <fieldset :disabled="locked">
         <legend>首次下载核销</legend>
         <label for="rid" class="field-label">资源 RID <span>必填</span></label>
-        <input id="rid" v-model="settings.rid" placeholder="例如 AUTO_MAS" autocomplete="off" required />
+        <input id="rid" v-model="settings.rid" placeholder="请输入资源标识符" autocomplete="off" required />
         <div class="two-fields">
-          <div><label for="os" class="field-label">OS <span>可留空</span></label><input id="os" v-model="settings.os" placeholder="例如 win" list="os-options" /><datalist id="os-options"><option>win</option><option>windows</option><option>linux</option><option>darwin</option><option>android</option></datalist></div>
-          <div><label for="arch" class="field-label">Arch <span>可留空</span></label><input id="arch" v-model="settings.arch" placeholder="例如 x64" list="arch-options" /><datalist id="arch-options"><option>x64</option><option>amd64</option><option>arm64</option><option>386</option><option>arm</option></datalist></div>
+          <div><label for="os" class="field-label">OS <span>可留空</span></label><input id="os" v-model="settings.os" placeholder="请输入资源支持的操作系统标识" /></div>
+          <div><label for="arch" class="field-label">Arch <span>可留空</span></label><input id="arch" v-model="settings.arch" placeholder="请输入资源支持的架构标识" /></div>
         </div>
         <div class="two-fields">
           <div><label for="channel" class="field-label">更新通道</label><select id="channel" v-model="settings.channel"><option value="stable">stable · 正式版</option><option value="beta">beta · 测试版</option><option value="alpha">alpha · 开发版</option></select></div>
@@ -42,7 +42,7 @@ function connect() { emit('connect', username.value, password.value); password.v
       </fieldset>
       <fieldset :disabled="locked || connecting">
         <legend>闲鱼自动回复系统 <span class="optional-label">可选</span></legend>
-        <label for="xianyu-url" class="field-label">系统根地址</label><input id="xianyu-url" v-model="settings.xianyuUrl" placeholder="http://127.0.0.1:9000" type="url" autocomplete="off" />
+        <label for="xianyu-url" class="field-label">系统根地址</label><input id="xianyu-url" v-model="settings.xianyuUrl" placeholder="请输入闲鱼系统的 HTTP(S) 根地址" type="url" autocomplete="off" />
         <div class="two-fields">
           <div><label for="username" class="field-label">用户名</label><input id="username" v-model="username" placeholder="管理员用户名" autocomplete="username" /></div>
           <div><label for="password" class="field-label">密码</label><input id="password" v-model="password" placeholder="仅用于此次登录" type="password" autocomplete="current-password" /></div>

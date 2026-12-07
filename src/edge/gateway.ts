@@ -1,4 +1,6 @@
 import { MIB } from '../types.ts'
+import { PLATFORM_ID } from '../lib/platform.ts'
+import { telemetryBody } from './telemetry.ts'
 
 const UPSTREAM = 'https://mirrorchyan.com'
 export const DOWNLOAD_HOST_SUFFIXES = ['mirrorchyan.com', 'mirrorchyan.cn', 'mirrorchyan.net', 'mirrorchyan.cloud']
@@ -64,7 +66,7 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
     || !Number.isInteger(input.bytes) || input.bytes < MIB || input.bytes > 5 * MIB) {
     return jsonFailure('RID、CDK 或下载长度无效')
   }
-  const params = new URLSearchParams({ cdk: input.cdk, user_agent: 'mirrorchyan_xianyu_cdk' })
+  const params = new URLSearchParams({ cdk: input.cdk, user_agent: PLATFORM_ID })
   for (const key of ['os', 'arch', 'channel'] as const) {
     if (input[key]) {
       if (!/^[\w-]{1,40}$/.test(input[key]!)) return jsonFailure('系统、架构或通道参数无效')
@@ -145,6 +147,23 @@ export async function handleGateway(request: Request, fetcher: Fetcher = fetch):
   if (origin && origin !== url.origin) return jsonFailure('仅接受本站发起的请求', 403)
   if (request.headers.get('Sec-Fetch-Site') === 'cross-site') return jsonFailure('拒绝跨站请求', 403)
   try {
+    if (url.pathname === '/bridge/telemetry') {
+      if (request.method !== 'POST') return jsonFailure('仅支持 POST', 405)
+      if (!request.headers.get('Content-Type')?.includes('application/json')) return jsonFailure('仅接受 JSON', 415)
+      if (Number(request.headers.get('Content-Length')) > 4096) return jsonFailure('请求过大', 413)
+      const raw = await request.text()
+      if (raw.length > 4096) return jsonFailure('请求过大', 413)
+      const report = telemetryBody(JSON.parse(raw))
+      if (!report) return jsonFailure('遥测事件参数无效')
+      const response = await fetcher(`${UPSTREAM}/m/e`, {
+        ...edgeFetchOptions(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(5000) : undefined),
+        method: 'POST', redirect: 'error',
+        headers: { 'Content-Type': 'application/json', Cookie: `mc_vid=${report.visitorId}`, 'User-Agent': `${PLATFORM_ID}/0.1.0` },
+        body: JSON.stringify(report.body),
+      })
+      await response.body?.cancel()
+      return response.ok ? new Response(null, { status: 204, headers: safeHeaders() }) : jsonFailure('官方遥测服务暂不可用', 502)
+    }
     if (url.pathname === '/bridge/redeem') {
       if (request.method !== 'POST') return jsonFailure('仅支持 POST', 405)
       if (!request.headers.get('Content-Type')?.includes('application/json')) return jsonFailure('仅接受 JSON', 415)
@@ -157,6 +176,8 @@ export async function handleGateway(request: Request, fetcher: Fetcher = fetch):
     const allowed = path.endsWith('/create') ? ['plan_id', 'source']
       : path.endsWith('/query') ? ['custom_order_id'] : ['os', 'arch', 'channel']
     url.searchParams.forEach((value, key) => { if (allowed.includes(key)) params.set(key, value) })
+    if (path.endsWith('/create')) params.set('source', PLATFORM_ID)
+    if (path.startsWith('/api/resources/')) params.set('user_agent', PLATFORM_ID)
     const response = await fetcher(`${UPSTREAM}${path}?${params}`, {
       ...edgeFetchOptions(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20_000) : undefined),
       redirect: 'error', headers: { Accept: 'application/json' },

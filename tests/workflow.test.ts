@@ -9,8 +9,10 @@ import { findCdkOrders } from '../src/lib/cdks'
 const mocks = vi.hoisted(() => ({
   createPayment: vi.fn(), loadPlan: vi.fn(), loadPlans: vi.fn(), preflightResource: vi.fn(), queryPayment: vi.fn(), redeem: vi.fn(),
   cards: vi.fn(), card: vi.fn(), importCdk: vi.fn(), login: vi.fn(),
+  trackOrder: vi.fn(),
 }))
 vi.mock('../src/lib/mirror', () => mocks)
+vi.mock('../src/lib/telemetry', () => ({ trackOrder: mocks.trackOrder }))
 vi.mock('../src/lib/xianyu', async importOriginal => ({ ...(await importOriginal<object>()), XianyuClient: class {
   cards = mocks.cards
   card = mocks.card
@@ -62,6 +64,16 @@ beforeEach(() => {
 afterEach(() => { unmount?.(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('购买到入库流程', () => {
+  it('只在真实创建订单和首次确认付款时上报对应事件，恢复不重复上报', async () => {
+    mocks.importCdk.mockRejectedValueOnce(new Error('库存变化')).mockResolvedValue('inserted')
+    const desk = await readyDesk()
+    await desk.startOrder()
+    expect(mocks.trackOrder.mock.calls.map(([event]) => event)).toEqual(['order_create'])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocks.trackOrder.mock.calls.map(([event]) => event)).toEqual(['order_create', 'pay_success'])
+    await desk.resume()
+    expect(mocks.trackOrder).toHaveBeenCalledTimes(2)
+  })
   it('只有付款确认、时长步骤与首次下载完成后才录入', async () => {
     const desk = await readyDesk()
     await desk.startOrder()
@@ -128,6 +140,7 @@ describe('购买到入库流程', () => {
     const desk = await readyDesk()
     await desk.startOrder()
     expect(mocks.createPayment).not.toHaveBeenCalled()
+    expect(mocks.trackOrder).not.toHaveBeenCalled()
     expect(desk.orders.value).toHaveLength(0)
     expect(desk.notice.value).toContain('平台不存在')
   })

@@ -3,7 +3,7 @@ import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it } from 'vitest'
 import jsQR from 'jsqr'
 import PaymentCode from '../src/components/PaymentCode.vue'
-import { createPaymentQr, formatPaymentAmount, safePaymentLink } from '../src/lib/payment'
+import { createPaymentQr, formatPaymentAmount, paymentUrlFromHtml, resolvePaymentUrl, safePaymentLink } from '../src/lib/payment'
 
 function decodeSvg(size: number, path: string): string | undefined {
   const scale = 6
@@ -78,5 +78,31 @@ describe('支付金额与备用链接', () => {
     for (const value of ['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>', 'https://user:pass@example.com/']) {
       expect(safePaymentLink(value)).toBeUndefined()
     }
+  })
+})
+
+describe('官方 HTML 支付返回值', () => {
+  it('识别真实支付宝页面结构中的隐藏 qrCode 字段，而不执行脚本', () => {
+    const html = '<html><script>throw new Error("must not run")</script><input name="qrCode" type="hidden" value="https://qr.alipay.com/TEST-UNPAID" id="J_qrCode"/></html>'
+    const url = resolvePaymentUrl({ html })
+    expect(url).toBe('https://qr.alipay.com/TEST-UNPAID')
+    const qr = createPaymentQr(url)
+    expect(decodeSvg(qr.size, qr.path)).toBe(url)
+  })
+  it('支持单引号、字段顺序和 HTML 实体编码', () => {
+    expect(paymentUrlFromHtml("<input value='https://qr.alipay.com/test?a=1&amp;b=2' id='J_qrCode' type='hidden'>")).toBe('https://qr.alipay.com/test?a=1&b=2')
+  })
+  it('微信及直接返回的支付链接优先使用 pay_url', () => {
+    const url = 'weixin://wxpay/bizpayurl?pr=TEST-UNPAID'
+    expect(resolvePaymentUrl({ pay_url: url, html: '<script>throw 1</script>' })).toBe(url)
+  })
+  it('不将表单提交地址、其他链接或脚本伪装为付款码', () => {
+    for (const html of [
+      '<form action="https://openapi.alipay.com/gateway.do"></form>',
+      '<a href="https://qr.alipay.com/test">help</a>',
+      '<input name="qrCode" value="javascript:alert(1)">',
+      '<input name="qrCode" value="https://alipay.com.evil.example/test">',
+      '<input name="qrCode" value="https://user:pass@qr.alipay.com/test">',
+    ]) expect(paymentUrlFromHtml(html)).toBe('')
   })
 })

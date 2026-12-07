@@ -2,6 +2,8 @@ import type { Order, Plan, PlanDetail, Payment, Snapshot } from '../types'
 import { MIB } from '../types'
 import { requestJson } from './http'
 import { nonJsonError, previewRequestUrl } from './preview'
+import { resolvePaymentUrl } from './payment'
+import { PLATFORM_ID } from './platform'
 
 const base = (import.meta.env.VITE_MIRROR_BASE || '/bridge/mirror').replace(/\/$/, '')
 const redeemUrl = import.meta.env.VITE_REDEEM_URL || '/bridge/redeem'
@@ -26,12 +28,12 @@ export function loadPlan(planId: string, signal?: AbortSignal): Promise<PlanDeta
 export async function createPayment(plan: PlanDetail, payment: Payment, signal?: AbortSignal) {
   const planId = payment === 'alipay' ? plan.alipay_id : plan.weixin_id
   if (!planId) throw new Error('该套餐暂不支持所选支付方式')
-  const query = new URLSearchParams({ plan_id: planId, source: 'mirrorchyan-xianyu-cdk' })
+  const query = new URLSearchParams({ plan_id: planId, source: PLATFORM_ID })
   const result = await mirrorJson<{ custom_order_id: string; pay_url?: string; html?: string; amount: number; title: string }>(
     `billing/order/${payment}/create?${query}`, signal,
   )
   if (!result.custom_order_id) throw new Error('支付接口没有返回订单号，请到官方查询订单后再继续')
-  return result
+  return { ...result, pay_url: resolvePaymentUrl(result) }
 }
 
 export async function queryPayment(id: string, signal?: AbortSignal) {
@@ -42,7 +44,7 @@ export async function queryPayment(id: string, signal?: AbortSignal) {
 }
 
 export async function preflightResource(snapshot: Snapshot, signal?: AbortSignal) {
-  const query = new URLSearchParams({ channel: snapshot.channel })
+  const query = new URLSearchParams({ channel: snapshot.channel, user_agent: PLATFORM_ID })
   if (snapshot.os) query.set('os', snapshot.os)
   if (snapshot.arch) query.set('arch', snapshot.arch)
   const result = await mirrorJson<{ version_name?: string }>(`resources/${encodeURIComponent(snapshot.rid)}/latest?${query}`, signal)

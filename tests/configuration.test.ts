@@ -1,10 +1,20 @@
-import { computed, effectScope, ref } from 'vue'
+import { computed, createSSRApp, effectScope, ref } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it } from 'vitest'
 import { configurationError } from '../src/lib/configuration'
 import { defaultSettings } from '../src/lib/storage'
 import { useDeskNavigation } from '../src/composables/useDeskNavigation'
+import SettingsPanel from '../src/components/SettingsPanel.vue'
 
 describe('必填配置与站内导航', () => {
+  it('配置界面使用通用描述，不包含用户示例配置', async () => {
+    const html = await renderToString(createSSRApp(SettingsPanel, {
+      settings: defaultSettings(), cards: [], connecting: false, connected: false, locked: false, configError: '',
+    }))
+    expect(html).toContain('请输入资源标识符')
+    expect(html).toContain('请输入闲鱼系统的 HTTP(S) 根地址')
+    expect(html).not.toMatch(/例如|AUTO_MAS|127\.0\.0\.1|localhost/)
+  })
   it('只填写 RID 即可完成配置，闲鱼、OS、Arch 均可留空', () => {
     expect(configurationError(defaultSettings())).toContain('RID')
     expect(configurationError({ ...defaultSettings(), rid: 'AUTO_MAS' })).toBe('')
