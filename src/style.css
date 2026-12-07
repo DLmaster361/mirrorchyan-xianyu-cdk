@@ -3056,6 +3056,107 @@ input::placeholder {
   justify-content: flex-end;
 }
 
+.cdk-list {
+  margin-top: 24px;
+}
+
+.cdk-tools,.cdk-record-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.cdk-filters {
+  display: flex;
+  gap: 12px;
+  padding: 20px 24px;
+}
+
+.cdk-search {
+  display: flex;
+  align-items: center;
+  position: relative;
+  flex: 1;
+  color: #9690a6;
+}
+
+.cdk-search svg {
+  position: absolute;
+  left: 12px;
+}
+
+.cdk-search input {
+  padding-left: 36px;
+  font-size: 14px;
+}
+
+.cdk-filters select {
+  width: 160px;
+  font-size: 14px;
+}
+
+.cdk-records {
+  list-style: none;
+  padding: 0 24px;
+  margin: 0;
+}
+
+.cdk-records li {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+
+.cdk-record-top code {
+  font-size: 14px;
+  user-select: all;
+  overflow-wrap: anywhere;
+  color: #635782;
+}
+
+.cdk-record-meta {
+  display: flex;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #92899e;
+  overflow-wrap: anywhere;
+}
+
+.status-badge.imported {
+  color: #72a68c;
+  background: #edf7f0;
+}
+
+.status-badge.uncertain {
+  color: #ac8142;
+  background: #faf4e9;
+}
+
+.cdk-message {
+  padding: 0 24px 14px;
+  font-size: 14px;
+  color: #ac8142;
+}
+
+@media (max-width:680px) {
+  .cdk-list .panel-heading,.cdk-filters {
+    flex-wrap: wrap;
+  }
+  .cdk-filters,.cdk-records {
+    padding-left: 17px;
+    padding-right: 17px;
+  }
+  .cdk-search {
+    flex-basis: 100%;
+  }
+  .cdk-record-top {
+    gap: 8px;
+  }
+}
+
 @media (prefers-reduced-motion:reduce) {
   *,*:before,*:after {
     animation: none !important;

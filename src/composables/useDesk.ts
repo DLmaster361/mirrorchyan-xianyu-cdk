@@ -3,7 +3,8 @@ import type { Batch, Card, CardKind, Order, Payment, Plan, PlanKey, Snapshot } f
 import { targetKey } from '../types'
 import { defaultSettings, normalizeBase, persistBatch, persistOrders, persistSettings, readBatch, readOrders, readSettings } from '../lib/storage'
 import { createPayment, loadPlan, loadPlans, preflightResource, queryPayment, redeem } from '../lib/mirror'
-import { XianyuClient } from '../lib/xianyu'
+import { XianyuClient, XianyuUnavailableError } from '../lib/xianyu'
+import { isComplete } from '../lib/cdks'
 
 export function useDesk() {
   const notice = ref('')
@@ -17,7 +18,7 @@ export function useDesk() {
     batch.value = readBatch()
     if (batch.value?.status === 'paused') {
       for (const order of orders.value) {
-        if (order.batchId === batch.value.id && !order.importedAt && order.phase !== 'error') order.phase = 'paused'
+        if (order.batchId === batch.value.id && !isComplete(order) && order.phase !== 'error') order.phase = 'paused'
       }
     }
   }
@@ -36,7 +37,7 @@ export function useDesk() {
   const progress = ref(0)
   const active = computed(() => orders.value.find(order => order.id === selectedOrderId.value))
   const batchOrders = computed(() => batch.value ? orders.value.filter(order => order.batchId === batch.value!.id) : [])
-  const batchCompleted = computed(() => batchOrders.value.filter(order => order.importedAt).length)
+  const batchCompleted = computed(() => batchOrders.value.filter(isComplete).length)
   const batchRunning = computed(() => batch.value?.status === 'running')
   const batchPending = computed(() => !!batch.value && ['running', 'paused'].includes(batch.value.status))
   const workflowLocked = computed(() => busy.value || batchRunning.value)
@@ -46,6 +47,7 @@ export function useDesk() {
   })
   const selectedPlan = computed(() => plans.value.find(item => item.plan_id === `gametools_${plan.value}`))
   const selectedCard = computed(() => cards.value.find(card => card.id === Number(target.value)))
+  const localOnly = computed(() => !settings.xianyuUrl.trim() || !connected.value || !selectedCard.value)
   let controller: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let pollingStarted = 0
@@ -110,13 +112,13 @@ export function useDesk() {
   }
 
   function snapshot(): Snapshot {
-    if (!connected.value) throw new Error('请先连接闲鱼自动回复系统')
     const card = selectedCard.value
-    if (!card) throw new Error('请为当前套餐与卡券类型选择录入目标')
     if (!/^[\w-]{1,120}$/.test(settings.rid.trim())) throw new Error('请填写有效的核销 RID')
     if (!Number.isInteger(settings.downloadMiB) || settings.downloadMiB < 1 || settings.downloadMiB > 5) throw new Error('首次下载长度必须为 1–5 MiB')
     return {
-      xianyuUrl: normalizeBase(settings.xianyuUrl), cardId: card.id, cardName: card.name,
+      localOnly: localOnly.value,
+      xianyuUrl: localOnly.value ? '' : normalizeBase(settings.xianyuUrl),
+      cardId: localOnly.value ? 0 : card!.id, cardName: localOnly.value ? '' : card!.name,
       rid: settings.rid.trim(), os: settings.os.trim(), arch: settings.arch.trim(),
       channel: settings.channel.trim() || 'stable', downloadMiB: settings.downloadMiB,
       plan: plan.value, kind: kind.value, payment: payment.value,
@@ -134,7 +136,7 @@ export function useDesk() {
   async function startOrder() {
     if (busy.value) return
     if (batchPending.value) { notice.value = '请先继续或结束现有订单的补货任务'; return }
-    const unfinished = orders.value.find(order => !order.importedAt && order.phase !== 'paused')
+    const unfinished = orders.value.find(order => !isComplete(order) && order.phase !== 'paused')
     if (unfinished) { selectedOrderId.value = unfinished.id; notice.value = '请先完成或暂停现有订单，再创建新订单'; return }
     try {
       if (!Number.isInteger(repeatCount.value) || repeatCount.value < 1 || repeatCount.value > 1000) throw new Error('下单次数必须为 1–1000 的整数')
@@ -148,7 +150,7 @@ export function useDesk() {
   async function createNextOrder() {
     const task = batch.value
     if (!task || !batchRunning.value || busy.value || disposed || storageError.value) return
-    if (batchOrders.value.some(order => !order.importedAt)) return
+    if (batchOrders.value.some(order => !isComplete(order))) return
     if (batchCompleted.value >= task.total) {
       task.status = 'done'
       notice.value = `补货完成：${batchCompleted.value}/${task.total}`
@@ -163,9 +165,22 @@ export function useDesk() {
     try {
       await withLock(async () => {
         const capture = { ...task.snapshot }
-        if (normalizeBase(settings.xianyuUrl) !== capture.xianyuUrl) throw new Error('请连接补货任务使用的闲鱼系统地址后继续')
+        if (!capture.localOnly) {
+          if (!settings.xianyuUrl.trim() || !settings.accessToken) {
+            capture.localOnly = true
+            task.snapshot.localOnly = true
+          } else {
+            if (normalizeBase(settings.xianyuUrl) !== capture.xianyuUrl) throw new Error('请连接补货任务使用的闲鱼系统地址后继续')
+            try { await new XianyuClient(settings).card(capture.cardId, signal) }
+            catch (error) {
+              if (!(error instanceof XianyuUnavailableError) || signal.aborted) throw error
+              capture.localOnly = true
+              task.snapshot.localOnly = true
+              connected.value = false
+            }
+          }
+        }
         save()
-        await new XianyuClient(settings).card(capture.cardId, signal)
         await preflightResource(capture, signal)
         const detail = await loadPlan(`gametools_${capture.plan}`, signal)
         signal.throwIfAborted()
@@ -222,7 +237,7 @@ export function useDesk() {
   }
 
   async function processOrder(order: Order) {
-    if (busy.value || order.importedAt) return
+    if (busy.value || isComplete(order)) return
     busy.value = true
     notice.value = ''
     controller = new AbortController()
@@ -243,18 +258,36 @@ export function useDesk() {
           record(order, '资源数据下载完成，首次下载请求已触发')
         }
         signal.throwIfAborted()
-        order.phase = 'importing'
-        record(order, '正在核对并写入闲鱼卡券库存')
-        const result = await new XianyuClient(settings).importCdk(order, signal)
-        order.importedAt = new Date().toISOString()
+        let skipImport = order.snapshot.localOnly || !settings.xianyuUrl.trim() || !settings.accessToken
+        if (!skipImport) {
+          order.phase = 'importing'
+          record(order, '正在核对并写入闲鱼卡券库存')
+          try {
+            const result = await new XianyuClient(settings).importCdk(order, signal)
+            order.importedAt = new Date().toISOString()
+            record(order, result === 'existing' ? '已核对现有录入凭据，未重复写入' : `录入完成：${order.snapshot.kind === 'temporary' ? '中间 2 行、末尾 3 行' : '末尾 1 行'}`)
+          } catch (error) {
+            if (!(error instanceof XianyuUnavailableError) || signal.aborted) throw error
+            skipImport = true
+            order.importIssue = error.uncertain ? 'uncertain' : 'unavailable'
+            connected.value = false
+          }
+        }
+        if (skipImport) {
+          if (batch.value?.id === order.batchId) batch.value!.snapshot.localOnly = true
+          record(order, order.importIssue === 'uncertain'
+            ? 'CDK 已保存本地；闲鱼录入响应中断，结果未确认'
+            : '已跳过闲鱼录入，CDK 已保存本地')
+        }
+        order.completedAt = new Date().toISOString()
         order.phase = 'done'
         order.error = undefined
-        record(order, result === 'existing' ? '已核对现有录入凭据，未重复写入' : `录入完成：${order.snapshot.kind === 'temporary' ? '中间 2 行、末尾 3 行' : '末尾 1 行'}`)
+        save()
       })
     } catch (error) {
       if (!disposed && !signal.aborted) fail(order, error)
     } finally { busy.value = false; progress.value = 0 }
-    if (!disposed && batchRunning.value && order.batchId === batch.value?.id && order.importedAt) await createNextOrder()
+    if (!disposed && batchRunning.value && order.batchId === batch.value?.id && isComplete(order)) await createNextOrder()
   }
 
   function pause() {
@@ -262,7 +295,7 @@ export function useDesk() {
     if (batchRunning.value) batch.value!.status = 'paused'
     controller?.abort()
     clearTimeout(timer)
-    if (order && !order.importedAt) { order.phase = 'paused'; record(order, '已暂停；不会取消官方支付订单') }
+    if (order && !isComplete(order)) { order.phase = 'paused'; record(order, '已暂停；不会取消官方支付订单') }
     else save()
   }
 
@@ -275,13 +308,13 @@ export function useDesk() {
     if (!batch.value || !batchPending.value || busy.value || storageError.value) return
     batch.value.status = 'running'
     save()
-    const pending = batchOrders.value.find(order => !order.importedAt)
+    const pending = batchOrders.value.find(order => !isComplete(order))
     if (pending) await resume(pending)
     else await createNextOrder()
   }
 
   async function resume(order = active.value) {
-    if (!order || busy.value || order.importedAt) return
+    if (!order || busy.value || isComplete(order)) return
     if (storageError.value) { notice.value = storageError.value; return }
     if (batchRunning.value && order.batchId !== batch.value?.id) return
     if (batchPending.value && order.batchId === batch.value?.id) batch.value!.status = 'running'
@@ -318,7 +351,7 @@ export function useDesk() {
 
   return {
     settings, orders, cards, plans, plan, kind, payment, active, target, selectedPlan, selectedCard,
-    repeatCount, batch, batchCompleted, batchRunning, batchPending, workflowLocked,
+    repeatCount, batch, batchCompleted, batchRunning, batchPending, workflowLocked, localOnly,
     busy, connecting, connected, plansLoading, progress, notice, storageError,
     refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder, resumeBatch, stopBatch,
   }

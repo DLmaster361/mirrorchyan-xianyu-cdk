@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { XianyuClient } from '../src/lib/xianyu'
+import { XianyuClient, XianyuUnavailableError } from '../src/lib/xianyu'
 import { cdkFingerprint } from '../src/lib/stock'
 import { defaultSettings } from '../src/lib/storage'
 import type { Card, Order } from '../src/types'
@@ -67,5 +67,20 @@ describe('闲鱼卡券写入与恢复', () => {
     mock.fetcher.mockResolvedValueOnce(Response.json({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'A\nB\nC' }))
     await expect(mock.client.importCdk(order)).rejects.toThrow('发生变化')
     expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
+  })
+  it('首次读取断网属于闲鱼不可用，未发起任何写入', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true })
+    mock.fetcher.mockRejectedValueOnce(new TypeError('network unavailable'))
+    await expect(mock.client.importCdk(order)).rejects.toMatchObject({ uncertain: false })
+    expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
+  })
+  it('写入后断网标记为录入结果不确定', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true }, true)
+    await expect(mock.client.importCdk(order)).rejects.toMatchObject({ uncertain: true })
+  })
+  it('服务返回业务认证失效时归类为不可用', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true })
+    mock.fetcher.mockResolvedValueOnce(Response.json({ success: false, message: '登录已失效' }))
+    await expect(mock.client.importCdk(order)).rejects.toBeInstanceOf(XianyuUnavailableError)
   })
 })

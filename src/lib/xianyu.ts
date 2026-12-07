@@ -5,6 +5,10 @@ import { cdkFingerprint, insertCdk } from './stock'
 
 interface XianyuResponse<T> { success?: boolean; data?: T; message?: string; token?: string; refresh_token?: string }
 
+export class XianyuUnavailableError extends Error {
+  constructor(message: string, public readonly uncertain = false) { super(message) }
+}
+
 export class XianyuClient {
   constructor(private settings: Settings) {}
 
@@ -18,12 +22,21 @@ export class XianyuClient {
       data = await requestJson(url, { ...init, headers })
     } catch (error) {
       if (!refreshed && this.settings.refreshToken && error instanceof Error && /未登录|登录已失效|登录已过期|401/.test(error.message)) {
-        await this.refresh(init.signal ?? undefined)
+        try { await this.refresh(init.signal ?? undefined) }
+        catch (refreshError) {
+          if (init.signal?.aborted) throw refreshError
+          throw new XianyuUnavailableError(refreshError instanceof Error ? refreshError.message : '闲鱼登录已失效')
+        }
         return this.request(path, init, true)
       }
-      throw error
+      if (init.signal?.aborted) throw error
+      throw new XianyuUnavailableError(error instanceof Error ? error.message : '闲鱼接口不可用')
     }
-    if (data.success === false) throw new Error(data.message || '闲鱼接口操作失败')
+    if (data.success === false) {
+      const message = data.message || '闲鱼接口操作失败'
+      if (/未登录|登录.*失效|登录.*过期|认证|鉴权|401|403/.test(message)) throw new XianyuUnavailableError(message)
+      throw new Error(message)
+    }
     return (data.data !== undefined ? data.data : data) as T
   }
 
@@ -76,12 +89,17 @@ export class XianyuClient {
       throw new Error('卡券库存刚刚发生变化，本次未写入，请重试')
     }
     const receipt: ImportReceipt = { orderId: order.id, rows: order.snapshot.kind === 'temporary' ? 5 : 1, kind: order.snapshot.kind, at: new Date().toISOString() }
-    await this.request(`/cards/${card.id}`, {
-      method: 'PUT', signal,
-      body: JSON.stringify({ data_content: content, mirrorchyan_imports: { ...markers, [fingerprint]: receipt } }),
-    })
-    const verified = await this.card(card.id, signal)
-    if (!verified.mirrorchyan_imports?.[fingerprint]) throw new Error('写入结果未确认，请保持此订单并重试核对')
+    try {
+      await this.request(`/cards/${card.id}`, {
+        method: 'PUT', signal,
+        body: JSON.stringify({ data_content: content, mirrorchyan_imports: { ...markers, [fingerprint]: receipt } }),
+      })
+      const verified = await this.card(card.id, signal)
+      if (!verified.mirrorchyan_imports?.[fingerprint]) throw new Error('写入结果未确认，请保持此订单并重试核对')
+    } catch (error) {
+      if (error instanceof XianyuUnavailableError) throw new XianyuUnavailableError(error.message, true)
+      throw error
+    }
     return 'inserted'
   }
 }

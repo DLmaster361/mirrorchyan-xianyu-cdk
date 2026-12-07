@@ -46,6 +46,7 @@ export interface ImportReceipt {
 }
 
 export interface Snapshot {
+  localOnly?: boolean
   xianyuUrl: string
   cardId: number
   cardName: string
@@ -82,6 +83,8 @@ export interface Order {
   redeemedAt?: string
   downloadedBytes?: number
   importedAt?: string
+  completedAt?: string
+  importIssue?: 'unavailable' | 'uncertain'
   error?: string
   events: { at: string; text: string }[]
 }

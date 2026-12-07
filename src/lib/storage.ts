@@ -56,7 +56,7 @@ export function readBatch(): Batch | null {
     || !Number.isInteger(parsed.total) || parsed.total < 1 || parsed.total > 1000
     || !['running', 'paused', 'done', 'stopped'].includes(parsed.status)
     || !parsed.snapshot || typeof parsed.snapshot.xianyuUrl !== 'string'
-    || !Number.isInteger(parsed.snapshot.cardId) || parsed.snapshot.cardId < 1
+    || !Number.isInteger(parsed.snapshot.cardId) || parsed.snapshot.cardId < (parsed.snapshot.localOnly ? 0 : 1)
     || typeof parsed.snapshot.rid !== 'string'
     || !['monthly', 'quarterly', 'annual'].includes(parsed.snapshot.plan)
     || !['temporary', 'exclusive'].includes(parsed.snapshot.kind)

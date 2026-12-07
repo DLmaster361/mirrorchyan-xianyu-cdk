@@ -3,13 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDesk } from '../src/composables/useDesk'
 import { BATCH_KEY, defaultSettings, ORDERS_KEY, SETTINGS_KEY } from '../src/lib/storage'
 import { MIB } from '../src/types'
+import { XianyuUnavailableError } from '../src/lib/xianyu'
+import { findCdkOrders } from '../src/lib/cdks'
 
 const mocks = vi.hoisted(() => ({
   createPayment: vi.fn(), loadPlan: vi.fn(), loadPlans: vi.fn(), preflightResource: vi.fn(), queryPayment: vi.fn(), redeem: vi.fn(),
   cards: vi.fn(), card: vi.fn(), importCdk: vi.fn(), login: vi.fn(),
 }))
 vi.mock('../src/lib/mirror', () => mocks)
-vi.mock('../src/lib/xianyu', () => ({ XianyuClient: class {
+vi.mock('../src/lib/xianyu', async importOriginal => ({ ...(await importOriginal<object>()), XianyuClient: class {
   cards = mocks.cards
   card = mocks.card
   importCdk = mocks.importCdk
@@ -322,6 +324,122 @@ describe('指定次数循环补货', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(desk.batch.value?.status).toBe('paused')
     expect(desk.active.value?.phase).toBe('paused')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('闲鱼可选与本地 CDK 查询', () => {
+  it('闲鱼未填写时仍完成循环，CDK 保存本地且不访问闲鱼', async () => {
+    stored.set(SETTINGS_KEY, JSON.stringify({ ...defaultSettings(), rid: 'Example' }))
+    const desk = mountDesk()
+    await desk.refreshPlans()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(desk.localOnly.value).toBe(true)
+    expect(desk.batch.value?.status).toBe('done')
+    expect(desk.batchCompleted.value).toBe(2)
+    expect(mocks.cards).not.toHaveBeenCalled()
+    expect(mocks.card).not.toHaveBeenCalled()
+    expect(mocks.importCdk).not.toHaveBeenCalled()
+    expect(mocks.redeem).toHaveBeenCalledTimes(2)
+    const persisted = JSON.parse(stored.get(ORDERS_KEY)!)
+    expect(persisted).toHaveLength(2)
+    expect(persisted.every((order: { completedAt?: string; importedAt?: string; cdk?: string }) => order.completedAt && order.cdk && !order.importedAt)).toBe(true)
+    expect(findCdkOrders(desk.orders.value, 'order-1', 'local')).toHaveLength(1)
+  })
+
+  it('连接失败后仍可下单，且不尝试录入', async () => {
+    mocks.cards.mockRejectedValue(new XianyuUnavailableError('服务不可用'))
+    const desk = await readyDesk()
+    expect(desk.connected.value).toBe(false)
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.active.value?.phase).toBe('done')
+    expect(desk.active.value?.completedAt).toBeTruthy()
+    expect(desk.active.value?.importedAt).toBeUndefined()
+    expect(mocks.importCdk).not.toHaveBeenCalled()
+  })
+
+  it('未选择卡券时仅保存 CDK，即使已经连接', async () => {
+    const desk = await readyDesk()
+    desk.target.value = ''
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.active.value?.snapshot.localOnly).toBe(true)
+    expect(desk.active.value?.phase).toBe('done')
+    expect(mocks.card).not.toHaveBeenCalled()
+    expect(mocks.importCdk).not.toHaveBeenCalled()
+  })
+
+  it('下单前闲鱼检测失败时切换本地模式，继续完成所有次数', async () => {
+    const desk = await readyDesk()
+    mocks.card.mockRejectedValue(new XianyuUnavailableError('连接失败'))
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(desk.batch.value?.status).toBe('done')
+    expect(desk.batch.value?.snapshot.localOnly).toBe(true)
+    expect(mocks.card).toHaveBeenCalledTimes(1)
+    expect(mocks.importCdk).not.toHaveBeenCalled()
+    expect(mocks.createPayment).toHaveBeenCalledTimes(2)
+  })
+
+  it('付款后闲鱼不可用时保存 CDK，后续订单不再请求录入', async () => {
+    const desk = await readyDesk()
+    mocks.importCdk.mockRejectedValue(new XianyuUnavailableError('连接失败'))
+    desk.repeatCount.value = 3
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(desk.batch.value?.status).toBe('done')
+    expect(desk.batchCompleted.value).toBe(3)
+    expect(mocks.importCdk).toHaveBeenCalledTimes(1)
+    expect(desk.orders.value.every(order => order.completedAt && !order.importedAt)).toBe(true)
+    expect(desk.orders.value[2].importIssue).toBe('unavailable')
+  })
+
+  it('录入请求发出后断网标记结果未确认，不误报未录入或成功', async () => {
+    const desk = await readyDesk()
+    mocks.importCdk.mockRejectedValue(new XianyuUnavailableError('连接失败', true))
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.active.value?.importIssue).toBe('uncertain')
+    expect(desk.active.value?.importedAt).toBeUndefined()
+    expect(desk.active.value?.completedAt).toBeTruthy()
+    expect(findCdkOrders(desk.orders.value, '', 'uncertain')).toHaveLength(1)
+  })
+
+  it('刷新后无需闲鱼连接即可查询已保存的 CDK', async () => {
+    stored.set(SETTINGS_KEY, JSON.stringify({ ...defaultSettings(), rid: 'Example' }))
+    const desk = mountDesk()
+    await desk.refreshPlans()
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    unmount?.()
+    const restored = mountDesk()
+    expect(restored.batchCompleted.value).toBe(1)
+    expect(restored.batch.value?.status).toBe('done')
+    expect(findCdkOrders(restored.orders.value, 'ABCDEFGHIJKLMNOPQRSTUVWX', 'local')).toHaveLength(1)
+    expect(findCdkOrders(restored.orders.value, 'Example')).toHaveLength(1)
+    expect(findCdkOrders(restored.orders.value, 'order-1')).toHaveLength(1)
+    expect(findCdkOrders(restored.orders.value, '不存在')).toHaveLength(0)
+    expect(mocks.cards).not.toHaveBeenCalled()
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+    await restored.resume()
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+  })
+
+  it('本地模式下载失败仍暂停，不标记补货完成', async () => {
+    stored.set(SETTINGS_KEY, JSON.stringify({ ...defaultSettings(), rid: 'Example' }))
+    mocks.redeem.mockRejectedValue(new Error('下载中断'))
+    const desk = mountDesk()
+    desk.repeatCount.value = 2
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(desk.batch.value?.status).toBe('paused')
+    expect(desk.batchCompleted.value).toBe(0)
+    expect(desk.active.value?.completedAt).toBeUndefined()
+    expect(findCdkOrders(desk.orders.value, '', 'pending')).toHaveLength(1)
     expect(mocks.createPayment).toHaveBeenCalledTimes(1)
   })
 })
