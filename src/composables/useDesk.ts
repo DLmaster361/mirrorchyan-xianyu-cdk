@@ -1,0 +1,254 @@
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import type { Card, CardKind, Order, Payment, Plan, PlanKey, Snapshot } from '../types'
+import { targetKey } from '../types'
+import { defaultSettings, normalizeBase, persistOrders, persistSettings, readOrders, readSettings } from '../lib/storage'
+import { createPayment, loadPlan, loadPlans, preflightResource, queryPayment, redeem } from '../lib/mirror'
+import { XianyuClient } from '../lib/xianyu'
+
+export function useDesk() {
+  const notice = ref('')
+  const storageError = ref('')
+  const settings = reactive(defaultSettings())
+  const orders = ref<Order[]>([])
+  try { Object.assign(settings, readSettings()); orders.value = readOrders() }
+  catch (error) { storageError.value = error instanceof Error ? error.message : '无法读取浏览器本地数据' }
+  const cards = ref<Card[]>([])
+  const plans = ref<Plan[]>([])
+  const plan = ref<PlanKey>('monthly')
+  const kind = ref<CardKind>('temporary')
+  const payment = ref<Payment>('alipay')
+  const selectedOrderId = ref(orders.value[0]?.id || '')
+  const busy = ref(false)
+  const connecting = ref(false)
+  const plansLoading = ref(false)
+  const connected = ref(false)
+  const progress = ref(0)
+  const active = computed(() => orders.value.find(order => order.id === selectedOrderId.value))
+  const target = computed({
+    get: () => settings.targets[targetKey(plan.value, kind.value)] || '',
+    set: value => { settings.targets[targetKey(plan.value, kind.value)] = value },
+  })
+  const selectedPlan = computed(() => plans.value.find(item => item.plan_id === `gametools_${plan.value}`))
+  const selectedCard = computed(() => cards.value.find(card => card.id === Number(target.value)))
+  let controller: AbortController | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let pollingStarted = 0
+  let disposed = false
+
+  function save() {
+    if (storageError.value) throw new Error(storageError.value)
+    try { persistSettings(settings); persistOrders(orders.value) }
+    catch { storageError.value = '浏览器存储失败，请释放空间或退出隐私模式；已停止后续操作'; throw new Error(storageError.value) }
+  }
+
+  watch(settings, () => { if (!storageError.value) { try { save() } catch {} } }, { deep: true })
+  watch(() => settings.xianyuUrl, () => { connected.value = false; cards.value = [] })
+
+  function record(order: Order, text: string) {
+    order.events.push({ at: new Date().toISOString(), text })
+    save()
+  }
+
+  function fail(order: Order | undefined, error: unknown) {
+    const message = error instanceof Error ? error.message : '操作失败，请重试'
+    notice.value = message
+    if (order && !disposed) { order.phase = 'error'; order.error = message; try { save() } catch {} }
+  }
+
+  async function refreshPlans() {
+    plansLoading.value = true
+    try { plans.value = await loadPlans(); notice.value = '' }
+    catch (error) { notice.value = error instanceof Error ? error.message : '套餐加载失败' }
+    finally { plansLoading.value = false }
+  }
+
+  async function connect(username = '', password = '') {
+    connecting.value = true
+    notice.value = ''
+    try {
+      if (storageError.value) throw new Error(storageError.value)
+      settings.xianyuUrl = normalizeBase(settings.xianyuUrl)
+      const client = new XianyuClient(settings)
+      if (username || password) {
+        if (!username || !password) throw new Error('请输入完整的闲鱼系统账号和密码')
+        await client.login(username, password)
+      }
+      if (!settings.accessToken) throw new Error('请登录闲鱼系统或填写访问令牌')
+      cards.value = await client.cards()
+      connected.value = true
+      save()
+      notice.value = `连接成功，找到 ${cards.value.length} 个批量数据卡券`
+    } catch (error) { connected.value = false; fail(undefined, error) }
+    finally { connecting.value = false }
+  }
+
+  function disconnect() {
+    if (busy.value) return
+    settings.accessToken = ''
+    settings.refreshToken = ''
+    connected.value = false
+    cards.value = []
+    save()
+  }
+
+  function snapshot(): Snapshot {
+    if (!connected.value) throw new Error('请先连接闲鱼自动回复系统')
+    const card = selectedCard.value
+    if (!card) throw new Error('请为当前套餐与卡券类型选择录入目标')
+    if (!/^[\w-]{1,120}$/.test(settings.rid.trim())) throw new Error('请填写有效的核销 RID')
+    if (!Number.isInteger(settings.downloadMiB) || settings.downloadMiB < 1 || settings.downloadMiB > 5) throw new Error('首次下载长度必须为 1–5 MiB')
+    return {
+      xianyuUrl: normalizeBase(settings.xianyuUrl), cardId: card.id, cardName: card.name,
+      rid: settings.rid.trim(), os: settings.os.trim(), arch: settings.arch.trim(),
+      channel: settings.channel.trim() || 'stable', downloadMiB: settings.downloadMiB,
+      plan: plan.value, kind: kind.value, payment: payment.value,
+    }
+  }
+
+  async function withLock(action: () => Promise<void>) {
+    if (!navigator.locks) throw new Error('浏览器不支持 Web Locks，请使用最新版 Chrome、Edge 或 Firefox')
+    await navigator.locks.request('mirror-desk:workflow', { ifAvailable: true }, async lock => {
+      if (!lock) throw new Error('另一个标签页正在处理订单，请回到原标签页操作')
+      await action()
+    })
+  }
+
+  async function startOrder() {
+    if (busy.value) return
+    const unfinished = orders.value.find(order => !order.importedAt && order.phase !== 'paused')
+    if (unfinished) { selectedOrderId.value = unfinished.id; notice.value = '请先完成或暂停现有订单，再创建新订单'; return }
+    busy.value = true
+    notice.value = ''
+    controller = new AbortController()
+    let created: Order | undefined
+    try {
+      await withLock(async () => {
+        const capture = snapshot()
+        save()
+        await new XianyuClient(settings).card(capture.cardId, controller!.signal)
+        await preflightResource(capture, controller!.signal)
+        const detail = await loadPlan(`gametools_${capture.plan}`, controller!.signal)
+        const result = await createPayment(detail, capture.payment, controller!.signal)
+        created = reactive<Order>({
+          id: result.custom_order_id, createdAt: new Date().toISOString(), amount: Number(result.amount),
+          title: result.title || detail.title, payUrl: result.pay_url || '', phase: 'waiting', snapshot: capture, events: [],
+        })
+        orders.value.unshift(created)
+        selectedOrderId.value = created.id
+        record(created, '订单已创建，付款后自动继续')
+        if (!created.payUrl) throw new Error('支付接口未返回二维码链接。订单已保存，请通过官方查询付款情况后恢复此订单')
+      })
+      pollingStarted = Date.now()
+      schedulePoll()
+    } catch (error) { fail(created, error) }
+    finally { busy.value = false }
+  }
+
+  function schedulePoll() {
+    clearTimeout(timer)
+    timer = setTimeout(() => { void poll() }, 2000)
+  }
+
+  async function poll() {
+    const order = active.value
+    if (!order || order.phase !== 'waiting' || disposed || busy.value) return
+    if (Date.now() - pollingStarted > 40 * 60 * 1000) {
+      order.phase = 'paused'
+      record(order, '等待付款超过 40 分钟，已暂停；可恢复查询')
+      return
+    }
+    busy.value = true
+    controller = new AbortController()
+    try {
+      const paid = await queryPayment(order.id, controller.signal)
+      if (paid) {
+        order.cdk = paid.cdk
+        order.expiresAt = paid.expiresAt
+        order.paidAt = new Date().toISOString()
+        order.phase = 'paid'
+        record(order, '官方已确认付款并返回 CDK')
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) notice.value = error instanceof Error ? error.message : '付款查询失败，将继续查询'
+    } finally { busy.value = false }
+    if (order.phase === 'paid') await processOrder(order)
+    else if (order.phase === 'waiting' && !disposed) schedulePoll()
+  }
+
+  async function processOrder(order: Order) {
+    if (busy.value || order.importedAt) return
+    busy.value = true
+    notice.value = ''
+    controller = new AbortController()
+    const signal = controller.signal
+    try {
+      await withLock(async () => {
+        save()
+        if (!order.cdk) throw new Error('订单尚未返回 CDK')
+        if (!order.rewardAcknowledged) {
+          order.rewardAcknowledged = true
+          record(order, '已自动完成时长展示步骤：官方当前已含 1 天，无额外抽奖请求')
+        }
+        if (!order.redeemedAt) {
+          order.phase = 'redeeming'
+          record(order, `开始对 ${order.snapshot.rid} 首次下载，目标 ${order.snapshot.downloadMiB} MiB`)
+          order.downloadedBytes = await redeem(order, signal, (bytes, total) => { progress.value = bytes / total })
+          order.redeemedAt = new Date().toISOString()
+          record(order, '资源数据下载完成，首次下载请求已触发')
+        }
+        signal.throwIfAborted()
+        order.phase = 'importing'
+        record(order, '正在核对并写入闲鱼卡券库存')
+        const result = await new XianyuClient(settings).importCdk(order, signal)
+        order.importedAt = new Date().toISOString()
+        order.phase = 'done'
+        order.error = undefined
+        record(order, result === 'existing' ? '已核对现有录入凭据，未重复写入' : `录入完成：${order.snapshot.kind === 'temporary' ? '中间 2 行、末尾 3 行' : '末尾 1 行'}`)
+      })
+    } catch (error) {
+      if (!disposed && !signal.aborted) fail(order, error)
+    } finally { busy.value = false; progress.value = 0 }
+  }
+
+  function pause() {
+    const order = active.value
+    controller?.abort()
+    clearTimeout(timer)
+    if (order && !order.importedAt) { order.phase = 'paused'; record(order, '已暂停；不会取消官方支付订单') }
+  }
+
+  async function resume(order = active.value) {
+    if (!order || busy.value || order.importedAt) return
+    selectedOrderId.value = order.id
+    order.error = undefined
+    if (order.cdk) await processOrder(order)
+    else {
+      order.phase = 'waiting'
+      pollingStarted = Date.now()
+      save()
+      await poll()
+    }
+  }
+
+  function selectOrder(order: Order) {
+    if (busy.value) return
+    clearTimeout(timer)
+    selectedOrderId.value = order.id
+    if (order.phase === 'waiting') { pollingStarted = Date.now(); schedulePoll() }
+  }
+
+  onBeforeUnmount(() => { disposed = true; controller?.abort(); clearTimeout(timer) })
+  window.addEventListener('storage', event => {
+    if (event.key?.startsWith('mirror-desk:') && !busy.value) {
+      clearTimeout(timer)
+      notice.value = '其他标签页更新了本地数据。请刷新当前页面后继续，避免使用旧订单状态'
+      storageError.value = notice.value
+    }
+  })
+
+  return {
+    settings, orders, cards, plans, plan, kind, payment, active, target, selectedPlan, selectedCard,
+    busy, connecting, connected, plansLoading, progress, notice, storageError,
+    refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder,
+  }
+}

@@ -1,0 +1,55 @@
+import type { Order, Settings } from '../types'
+
+export const SETTINGS_KEY = 'mirror-desk:settings:v1'
+export const ORDERS_KEY = 'mirror-desk:orders:v1'
+
+export function defaultSettings(): Settings {
+  return {
+    xianyuUrl: '', accessToken: '', refreshToken: '', rid: '', os: '', arch: '',
+    channel: 'stable', downloadMiB: 2, targets: {},
+  }
+}
+
+export function readSettings(): Settings {
+  const raw = localStorage.getItem(SETTINGS_KEY)
+  if (!raw) return defaultSettings()
+  const parsed = JSON.parse(raw) as Partial<Settings>
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('本地配置格式无效')
+  const result = defaultSettings()
+  for (const key of ['xianyuUrl', 'accessToken', 'refreshToken', 'rid', 'os', 'arch', 'channel'] as const) {
+    if (typeof parsed[key] === 'string') result[key] = parsed[key]
+  }
+  if (Number.isInteger(parsed.downloadMiB) && parsed.downloadMiB! >= 1 && parsed.downloadMiB! <= 5) {
+    result.downloadMiB = parsed.downloadMiB!
+  }
+  if (parsed.targets && typeof parsed.targets === 'object' && !Array.isArray(parsed.targets)) {
+    result.targets = Object.fromEntries(Object.entries(parsed.targets).filter(([, value]) => typeof value === 'string'))
+  }
+  return result
+}
+
+export function readOrders(): Order[] {
+  const raw = localStorage.getItem(ORDERS_KEY)
+  if (!raw) return []
+  const parsed: unknown = JSON.parse(raw)
+  if (!Array.isArray(parsed) || parsed.some(order => !order || typeof order.id !== 'string' || !order.snapshot || !Array.isArray(order.events))) {
+    throw new Error('本地订单格式无效，请保留原始数据后处理')
+  }
+  return parsed
+}
+
+export function persistSettings(settings: Settings) {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+}
+
+export function persistOrders(orders: Order[]) {
+  localStorage.setItem(ORDERS_KEY, JSON.stringify(orders))
+}
+
+export function normalizeBase(value: string): string {
+  const url = new URL(value.trim())
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error('请填写不带账号、查询参数或锚点的 HTTP(S) 系统根地址')
+  }
+  return url.href.replace(/\/$/, '').replace(/\/api\/v1$/, '')
+}

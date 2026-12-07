@@ -1,0 +1,30 @@
+{
+  "name": "mirrorchyan-xianyu-cdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vue-tsc --noEmit && vite build && node scripts/build-worker.mjs",
+    "test": "vitest run",
+    "preview": "node scripts/serve-worker.mjs",
+    "check": "vue-tsc --noEmit"
+  },
+  "engines": { "node": ">=22.12" },
+  "dependencies": {
+    "@lucide/vue": "^1.88.0",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/qrcode": "^1.5.5",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "esbuild": "^0.28.1",
+    "typescript": "^5.7.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.0.0"
+  }
+}

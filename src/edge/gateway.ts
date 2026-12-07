@@ -1,0 +1,164 @@
+import { MIB } from '../types.ts'
+
+const UPSTREAM = 'https://mirrorchyan.com'
+export const DOWNLOAD_HOST_SUFFIXES = ['mirrorchyan.com', 'mirrorchyan.cn', 'mirrorchyan.net', 'mirrorchyan.cloud']
+type Fetcher = typeof fetch
+
+export function jsonFailure(message: string, status = 400): Response {
+  return new Response(JSON.stringify({ message }), {
+    status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
+}
+
+export function allowedMirrorPath(path: string): boolean {
+  return /^\/api\/misc\/plan(?:\/[a-zA-Z0-9_-]+)?$/.test(path)
+    || /^\/api\/billing\/order\/(?:alipay\/create|weixin\/create|query)$/.test(path)
+    || /^\/api\/resources\/[a-zA-Z0-9_-]+\/latest$/.test(path)
+}
+
+export function validateDownloadUrl(value: string, base?: string): URL {
+  const url = new URL(value, base)
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')
+    || !DOWNLOAD_HOST_SUFFIXES.some(suffix => url.hostname === suffix || url.hostname.endsWith(`.${suffix}`))) {
+    throw new Error('下载地址不在可信域名列表，请按部署文档核对官方 CDN 域名后更新配置')
+  }
+  return url
+}
+
+function safeHeaders(): Record<string, string> {
+  return { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' }
+}
+
+async function fetchDownload(url: URL, bytes: number, fetcher: Fetcher, signal: AbortSignal): Promise<Response> {
+  for (let redirects = 0; redirects < 6; redirects++) {
+    const response = await fetcher(url.href, {
+      redirect: 'manual', signal,
+      headers: { Range: `bytes=0-${bytes - 1}`, 'Accept-Encoding': 'identity' },
+    })
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel()
+      const location = response.headers.get('Location')
+      if (!location) throw new Error('下载跳转缺少目标地址')
+      url = validateDownloadUrl(location, url.href)
+      continue
+    }
+    return response
+  }
+  throw new Error('下载跳转次数过多')
+}
+
+async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Response> {
+  if (Number(request.headers.get('Content-Length')) > 8192) return jsonFailure('请求过大', 413)
+  const raw = await request.text()
+  if (raw.length > 8192) return jsonFailure('请求过大', 413)
+  const input = JSON.parse(raw) as { rid: string; os?: string; arch?: string; channel?: string; bytes: number; cdk: string }
+  if (!input || typeof input.rid !== 'string' || !/^[\w-]{1,120}$/.test(input.rid)
+    || typeof input.cdk !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(input.cdk)
+    || !Number.isInteger(input.bytes) || input.bytes < MIB || input.bytes > 5 * MIB) {
+    return jsonFailure('RID、CDK 或下载长度无效')
+  }
+  const params = new URLSearchParams({ cdk: input.cdk, user_agent: 'mirrorchyan_xianyu_cdk' })
+  for (const key of ['os', 'arch', 'channel'] as const) {
+    if (input[key]) {
+      if (!/^[\w-]{1,40}$/.test(input[key]!)) return jsonFailure('系统、架构或通道参数无效')
+      params.set(key, input[key]!)
+    }
+  }
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  request.signal.addEventListener('abort', abort, { once: true })
+  if (request.signal.aborted) abort()
+  const timeout = setTimeout(abort, 55_000)
+  const cleanup = () => { clearTimeout(timeout); request.signal.removeEventListener('abort', abort) }
+  try {
+    const response = await fetcher(`${UPSTREAM}/api/resources/${encodeURIComponent(input.rid)}/latest?${params}`, {
+      signal: controller.signal, redirect: 'error', headers: { Accept: 'application/json' },
+    })
+    const result = await response.json() as { code: number; msg?: string; data?: { url?: string; filesize?: number } }
+    if (!response.ok || result.code !== 0 || !result.data?.url) {
+      cleanup()
+      controller.abort()
+      return jsonFailure(result.msg || '无法获取官方资源下载地址', 422)
+    }
+    if (result.data.filesize && result.data.filesize < MIB) {
+      cleanup()
+      controller.abort()
+      return jsonFailure('所选资源小于 1 MiB，请更换 RID 或平台', 422)
+    }
+    const target = result.data.filesize ? Math.min(input.bytes, result.data.filesize) : input.bytes
+    const download = await fetchDownload(validateDownloadUrl(result.data.url, UPSTREAM), target, fetcher, controller.signal)
+    const contentType = download.headers.get('Content-Type') || ''
+    const length = Number(download.headers.get('Content-Length'))
+    const range = download.headers.get('Content-Range')
+    if (!download.ok || !download.body || /(?:json|text\/html)/i.test(contentType)
+      || (length > 0 && length < target)
+      || (download.status === 206 && (!range || !/^bytes 0-\d+\/(\d+|\*)$/.test(range)))) {
+      await download.body?.cancel()
+      cleanup()
+      controller.abort()
+      return jsonFailure('下载服务没有返回足够的有效资源数据', 502)
+    }
+    const reader = download.body.getReader()
+    let sent = 0
+    const finish = async () => { cleanup(); await reader.cancel().catch(() => {}); controller.abort() }
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(streamController) {
+        try {
+          const chunk = await reader.read()
+          if (chunk.done) {
+            if (sent !== target) throw new Error('资源数据提前结束')
+            streamController.close()
+            await finish()
+            return
+          }
+          const value = chunk.value.subarray(0, target - sent)
+          sent += value.byteLength
+          streamController.enqueue(value)
+          if (sent === target) { streamController.close(); await finish() }
+        } catch {
+          streamController.error(new Error('首次下载中断，请重试'))
+          await finish()
+        }
+      },
+      cancel: finish,
+    })
+    return new Response(stream, {
+      headers: { ...safeHeaders(), 'Content-Type': 'application/octet-stream', 'X-Mirror-Target-Bytes': String(target) },
+    })
+  } catch (error) {
+    cleanup()
+    controller.abort()
+    throw error
+  }
+}
+
+export async function handleGateway(request: Request, fetcher: Fetcher = fetch): Promise<Response> {
+  const url = new URL(request.url)
+  const origin = request.headers.get('Origin')
+  if (origin && origin !== url.origin) return jsonFailure('仅接受本站发起的请求', 403)
+  if (request.headers.get('Sec-Fetch-Site') === 'cross-site') return jsonFailure('拒绝跨站请求', 403)
+  try {
+    if (url.pathname === '/bridge/redeem') {
+      if (request.method !== 'POST') return jsonFailure('仅支持 POST', 405)
+      if (!request.headers.get('Content-Type')?.includes('application/json')) return jsonFailure('仅接受 JSON', 415)
+      return await redeemDownload(request, fetcher)
+    }
+    const path = url.pathname.slice('/bridge/mirror'.length)
+    if (!url.pathname.startsWith('/bridge/mirror/') || !allowedMirrorPath(path)) return jsonFailure('未开放的接口', 404)
+    if (request.method !== 'GET') return jsonFailure('仅支持 GET', 405)
+    const params = new URLSearchParams()
+    const allowed = path.endsWith('/create') ? ['plan_id', 'source']
+      : path.endsWith('/query') ? ['custom_order_id'] : ['os', 'arch', 'channel']
+    url.searchParams.forEach((value, key) => { if (allowed.includes(key)) params.set(key, value) })
+    const response = await fetcher(`${UPSTREAM}${path}?${params}`, {
+      redirect: 'error', signal: AbortSignal.timeout(20_000), headers: { Accept: 'application/json' },
+    })
+    return new Response(response.body, {
+      status: response.status, headers: { ...safeHeaders(), 'Content-Type': response.headers.get('Content-Type') || 'application/json' },
+    })
+  } catch (error) {
+    if (error instanceof SyntaxError) return jsonFailure('请求 JSON 格式错误')
+    if (error instanceof Error && /可信域名/.test(error.message)) return jsonFailure(error.message, 502)
+    return jsonFailure('官方服务连接失败或下载中断，请稍后重试', 502)
+  }
+}

@@ -1,0 +1,71 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { XianyuClient } from '../src/lib/xianyu'
+import { cdkFingerprint } from '../src/lib/stock'
+import { defaultSettings } from '../src/lib/storage'
+import type { Card, Order } from '../src/types'
+
+const order: Order = {
+  id: 'test-order', createdAt: '2026-12-07T00:00:00Z', title: '月卡', amount: 6.9, payUrl: '', phase: 'importing',
+  cdk: 'test-cdk-abcdefgh12345678', redeemedAt: '2026-12-07T00:01:00Z', events: [],
+  snapshot: { xianyuUrl: 'https://xianyu.example.com', cardId: 7, cardName: '临时月卡', rid: 'Test', os: '', arch: '', channel: 'stable', downloadMiB: 2, plan: 'monthly', kind: 'temporary', payment: 'alipay' },
+}
+
+function setup(card: Card, failAfterWrite = false) {
+  let current = structuredClone(card)
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+    if (init?.method === 'PUT') {
+      const patch = JSON.parse(init.body as string)
+      current = { ...current, ...patch }
+      if (failAfterWrite) throw new TypeError('connection lost')
+      return Response.json({ success: true, data: null })
+    }
+    return Response.json(current)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const settings = { ...defaultSettings(), xianyuUrl: 'https://xianyu.example.com', accessToken: 'jwt' }
+  return { client: new XianyuClient(settings), fetcher, get card() { return current } }
+}
+
+beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi.fn() }) })
+afterEach(() => { vi.unstubAllGlobals() })
+
+describe('闲鱼卡券写入与恢复', () => {
+  it('只更新库存内容与凭据，保留卡券配置', async () => {
+    const mock = setup({ id: 7, name: '原名', type: 'data', enabled: true, data_content: 'A\nB\nC\nD' })
+    expect(await mock.client.importCdk(order)).toBe('inserted')
+    expect(mock.card.name).toBe('原名')
+    expect(mock.card.data_content).toBe(`A\nB\n${order.cdk}\n${order.cdk}\nC\nD\n${order.cdk}\n${order.cdk}\n${order.cdk}`)
+    const write = mock.fetcher.mock.calls.find(([, init]) => init?.method === 'PUT')
+    expect(Object.keys(JSON.parse(write![1]!.body as string)).sort()).toEqual(['data_content', 'mirrorchyan_imports'])
+    expect(write![1]!.headers).toBeInstanceOf(Headers)
+    expect(new Headers(write![1]!.headers).get('Authorization')).toBe('Bearer jwt')
+  })
+  it('网络在服务器写入后断开，重试根据凭据避免重复录入', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'A\nB' }, true)
+    await expect(mock.client.importCdk(order)).rejects.toThrow('连接失败')
+    expect(await mock.client.importCdk(order)).toBe('existing')
+    expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
+  })
+  it('已经消耗的 CDK 仍通过持久凭据阻止重新补入', async () => {
+    const fingerprint = await cdkFingerprint(order.cdk!)
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: '', mirrorchyan_imports: { [fingerprint]: { orderId: order.id, rows: 5, kind: 'temporary', at: order.createdAt } } })
+    expect(await mock.client.importCdk(order)).toBe('existing')
+    expect(mock.fetcher).toHaveBeenCalledTimes(1)
+  })
+  it('未核销不允许入库', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true })
+    await expect(mock.client.importCdk({ ...order, redeemedAt: undefined })).rejects.toThrow('首次下载')
+    expect(mock.fetcher).not.toHaveBeenCalled()
+  })
+  it('不向订单快照之外的系统录入', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true })
+    await expect(mock.client.importCdk({ ...order, snapshot: { ...order.snapshot, xianyuUrl: 'https://other.example.com' } })).rejects.toThrow('地址')
+    expect(mock.fetcher).not.toHaveBeenCalled()
+  })
+  it('读取两次期间库存变化时拒绝覆盖', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'A\nB' })
+    mock.fetcher.mockResolvedValueOnce(Response.json({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'A\nB\nC' }))
+    await expect(mock.client.importCdk(order)).rejects.toThrow('发生变化')
+    expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
+  })
+})

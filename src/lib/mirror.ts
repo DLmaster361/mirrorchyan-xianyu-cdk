@@ -1,0 +1,92 @@
+import type { Order, Plan, PlanDetail, Payment, Snapshot } from '../types'
+import { MIB } from '../types'
+import { requestJson } from './http'
+
+const base = (import.meta.env.VITE_MIRROR_BASE || '/bridge/mirror').replace(/\/$/, '')
+const redeemUrl = import.meta.env.VITE_REDEEM_URL || '/bridge/redeem'
+
+interface MirrorResult<T> { code?: number; ec?: number; data: T; msg?: string; message?: string }
+
+async function mirrorJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const result = await requestJson<MirrorResult<T>>(`${base}/api/${path}`, { signal })
+  if (result.code !== 0 && result.ec !== 200) throw new Error(result.msg || result.message || 'Mirror 酱接口返回错误')
+  return result.data
+}
+
+export async function loadPlans(signal?: AbortSignal): Promise<Plan[]> {
+  const data = await mirrorJson<{ home: Plan[]; more: Plan[] }>('misc/plan', signal)
+  return [...data.home, ...data.more]
+}
+
+export function loadPlan(planId: string, signal?: AbortSignal): Promise<PlanDetail> {
+  return mirrorJson(`misc/plan/${encodeURIComponent(planId)}`, signal)
+}
+
+export async function createPayment(plan: PlanDetail, payment: Payment, signal?: AbortSignal) {
+  const planId = payment === 'alipay' ? plan.alipay_id : plan.weixin_id
+  if (!planId) throw new Error('该套餐暂不支持所选支付方式')
+  const query = new URLSearchParams({ plan_id: planId, source: 'mirrorchyan-xianyu-cdk' })
+  const result = await mirrorJson<{ custom_order_id: string; pay_url?: string; html?: string; amount: number; title: string }>(
+    `billing/order/${payment}/create?${query}`, signal,
+  )
+  if (!result.custom_order_id) throw new Error('支付接口没有返回订单号，请到官方查询订单后再继续')
+  return result
+}
+
+export async function queryPayment(id: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ custom_order_id: id })
+  const result = await requestJson<MirrorResult<{ cdk?: string; expired_at?: string }>>(`${base}/api/billing/order/query?${query}`, { signal })
+  if (result.code !== 0 || !result.data?.cdk?.trim()) return null
+  return { cdk: result.data.cdk.trim(), expiresAt: result.data.expired_at }
+}
+
+export async function preflightResource(snapshot: Snapshot, signal?: AbortSignal) {
+  const query = new URLSearchParams({ channel: snapshot.channel })
+  if (snapshot.os) query.set('os', snapshot.os)
+  if (snapshot.arch) query.set('arch', snapshot.arch)
+  const result = await mirrorJson<{ version_name?: string }>(`resources/${encodeURIComponent(snapshot.rid)}/latest?${query}`, signal)
+  if (!result.version_name) throw new Error('所选 RID 没有可用版本，请检查系统、架构与通道')
+}
+
+export async function redeem(order: Order, signal: AbortSignal, onProgress: (bytes: number, target: number) => void): Promise<number> {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  signal.addEventListener('abort', abort, { once: true })
+  if (signal.aborted) abort()
+  const timeout = setTimeout(abort, 60_000)
+  try {
+    const { rid, os, arch, channel, downloadMiB } = order.snapshot
+    const response = await fetch(redeemUrl, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rid, os, arch, channel, bytes: downloadMiB * MIB, cdk: order.cdk }),
+      signal: controller.signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+    })
+    if (!response.ok) {
+      const failure = await response.json().catch(() => ({}))
+      throw new Error(failure.message || `首次下载失败（HTTP ${response.status}）`)
+    }
+    const target = Number(response.headers.get('X-Mirror-Target-Bytes'))
+    if (!Number.isInteger(target) || target < MIB || target > 5 * MIB || !response.body) throw new Error('下载网关返回了无效的数据长度')
+    const reader = response.body.getReader()
+    let received = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        received += value.byteLength
+        if (received > target) throw new Error('下载超过预期长度，已停止')
+        onProgress(received, target)
+        if (received === target) break
+      }
+    } finally { await reader.cancel().catch(() => {}) }
+    if (received !== target) throw new Error('下载未达到目标长度，未录入卡券；请重试')
+    return received
+  } catch (error) {
+    if (signal.aborted) throw new Error('操作已暂停')
+    if (controller.signal.aborted) throw new Error('首次下载超时，请重试')
+    throw error
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', abort)
+  }
+}
