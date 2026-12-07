@@ -81,7 +81,10 @@ describe('受限官方接口网关', () => {
   })
   it('上游提前结束时使下载失败，不能误判成功', async () => {
     const response = await handleGateway(request(), makeFetcher({ short: true }).fetcher)
-    await expect(response.arrayBuffer()).rejects.toThrow()
+    expect(response.status).toBe(502)
+    const failure = await response.json()
+    expect(failure.stage).toBe('download_read')
+    expect(failure.message).toContain('提前结束')
   })
   it('不会把 HTML 错误页当作资源数据', async () => {
     const response = await handleGateway(request(), makeFetcher({ html: true }).fetcher)
@@ -123,5 +126,56 @@ describe('受限官方接口网关', () => {
     const response = await handleGateway(incoming, mock.fetcher)
     expect((await response.arrayBuffer()).byteLength).toBe(MIB)
     expect(mock.cancelled).toBe(true)
+  })
+  it('EO 禁止直接构造 ReadableStream 时仍能返回完整目标字节', async () => {
+    const metadata = Response.json({ code: 0, data: { url: 'https://mirrorchyan.com/api/resources/download/ready', filesize: 10 * MIB } })
+    const content = new Response(new Uint8Array(MIB), { status: 206, headers: { 'Content-Type': 'application/octet-stream', 'Content-Range': `bytes 0-${MIB - 1}/${10 * MIB}` } })
+    const incoming = request()
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(metadata).mockResolvedValueOnce(content)
+    const NativeResponse = Response
+    const NativeStream = ReadableStream
+    const RestrictedStream = class { constructor() { throw new Error('ReadableStream construction is not supported in EO') } }
+    vi.stubGlobal('Response', class extends NativeResponse {
+      constructor(body?: BodyInit | null, init?: ResponseInit) {
+        const previous = globalThis.ReadableStream
+        Object.assign(globalThis, { ReadableStream: NativeStream })
+        try { super(body, init) }
+        finally { Object.assign(globalThis, { ReadableStream: previous }) }
+      }
+    })
+    vi.stubGlobal('ReadableStream', RestrictedStream)
+    const response = await handleGateway(incoming, fetcher)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Length')).toBe(String(MIB))
+    expect((await response.arrayBuffer()).byteLength).toBe(MIB)
+  })
+  it('最多缓冲 5 MiB，上游忽略 Range 也停止读取余量', async () => {
+    const mock = makeFetcher({ ignoreRange: true })
+    const response = await handleGateway(request({ bytes: 5 * MIB }), mock.fetcher)
+    expect(response.status).toBe(200)
+    expect((await response.arrayBuffer()).byteLength).toBe(5 * MIB)
+    expect(mock.cancelled).toBe(true)
+  })
+  it('区分资源查询、下载连接、数据读取三个错误阶段', async () => {
+    const metadata = () => Response.json({ code: 0, data: { url: 'https://mirrorchyan.com/api/resources/download/signed', filesize: 10 * MIB } })
+    const queryFailed = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('network error'))
+    expect((await (await handleGateway(request(), queryFailed)).json()).stage).toBe('resource_query')
+    const connectFailed = vi.fn<typeof fetch>().mockResolvedValueOnce(metadata()).mockRejectedValue(new TypeError('network error'))
+    expect((await (await handleGateway(request(), connectFailed)).json()).stage).toBe('download_request')
+    const readFailed = vi.fn<typeof fetch>().mockResolvedValueOnce(metadata()).mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.error(new Error('upstream disconnected')) } }), { headers: { 'Content-Type': 'application/octet-stream' } }))
+    const failure = await handleGateway(request(), readFailed)
+    expect(failure.status).toBe(502)
+    const detail = await failure.json()
+    expect(detail.stage).toBe('download_read')
+    expect(detail.message).not.toContain('超时')
+  })
+  it('官方拒绝资源请求时保留业务码并隐藏 CDK 和签名链接', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 7002, msg: 'KEY_INVALID abcdefghijklmnopqrstuvwx https://signed.example/token' }))
+    const response = await handleGateway(request(), fetcher)
+    const failure = await response.json()
+    expect(response.status).toBe(422)
+    expect(failure.stage).toBe('resource_query')
+    expect(failure.message).toContain('7002')
+    expect(failure.message).not.toMatch(/abcdefghijklmnopqrstuvwx|signed.example/)
   })
 })

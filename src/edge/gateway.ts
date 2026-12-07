@@ -41,7 +41,7 @@ function safeHeaders(): Record<string, string> {
 async function fetchDownload(url: URL, bytes: number, fetcher: Fetcher, signal?: AbortSignal): Promise<Response> {
   for (let redirects = 0; redirects < 6; redirects++) {
     const response = await fetcher(url.href, {
-      ...edgeFetchOptions(signal), redirect: 'manual',
+      ...edgeFetchOptions(signal), method: 'GET', redirect: 'manual',
       headers: { Range: `bytes=0-${bytes - 1}`, 'Accept-Encoding': 'identity' },
     })
     if (response.status >= 300 && response.status < 400) {
@@ -54,6 +54,15 @@ async function fetchDownload(url: URL, bytes: number, fetcher: Fetcher, signal?:
     return response
   }
   throw new Error('下载跳转次数过多')
+}
+
+type DownloadStage = 'resource_query' | 'download_request' | 'download_read'
+
+function downloadFailure(stage: DownloadStage, detail: string, status = 502): Response {
+  const labels: Record<DownloadStage, string> = { resource_query: '获取资源下载地址失败', download_request: '连接资源下载服务器失败', download_read: '读取资源数据失败' }
+  return new Response(JSON.stringify({ message: `${labels[stage]}：${detail}`, stage }), {
+    status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
 }
 
 async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Response> {
@@ -77,24 +86,29 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
   const abort = () => controller?.abort()
   request.signal?.addEventListener('abort', abort, { once: true })
   if (request.signal?.aborted) abort()
-  const timeout = setTimeout(abort, 55_000)
+  let timedOut = false
+  const timeout = setTimeout(() => { timedOut = true; abort() }, 55_000)
   const cleanup = () => { clearTimeout(timeout); request.signal?.removeEventListener('abort', abort) }
+  let stage: DownloadStage = 'resource_query'
   try {
     const response = await fetcher(`${UPSTREAM}/api/resources/${encodeURIComponent(input.rid)}/latest?${params}`, {
       ...edgeFetchOptions(controller?.signal), redirect: 'error', headers: { Accept: 'application/json' },
     })
-    const result = await response.json() as { code: number; msg?: string; data?: { url?: string; filesize?: number } }
+    const result = await response.json().catch(() => undefined) as { code: number; msg?: string; data?: { url?: string; filesize?: number } } | undefined
+    if (!result) return downloadFailure(stage, `官方资源接口未返回 JSON（HTTP ${response.status}）`)
     if (!response.ok || result.code !== 0 || !result.data?.url) {
       cleanup()
       abort()
-      return jsonFailure(result.msg || '无法获取官方资源下载地址', 422)
+      const message = typeof result.msg === 'string' ? result.msg.replaceAll(input.cdk, '[CDK隐藏]').replace(/https?:\/\/[^\s"'<>]+/gi, '[链接隐藏]').slice(0, 160) : '无法获取官方资源下载地址'
+      return downloadFailure(stage, `官方接口拒绝请求（HTTP ${response.status}，业务码 ${result.code}）：${message}`, 422)
     }
     if (result.data.filesize && result.data.filesize < MIB) {
       cleanup()
       abort()
-      return jsonFailure('所选资源小于 1 MiB，请更换 RID 或平台', 422)
+      return downloadFailure(stage, '所选资源小于 1 MiB，请更换 RID 或平台', 422)
     }
     const target = result.data.filesize ? Math.min(input.bytes, result.data.filesize) : input.bytes
+    stage = 'download_request'
     const download = await fetchDownload(validateDownloadUrl(result.data.url, UPSTREAM), target, fetcher, controller?.signal)
     const contentType = download.headers.get('Content-Type') || ''
     const length = Number(download.headers.get('Content-Length'))
@@ -105,39 +119,35 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
       await download.body?.cancel()
       cleanup()
       abort()
-      return jsonFailure('下载服务没有返回足够的有效资源数据', 502)
+      return downloadFailure(stage, `下载服务器未返回足够的有效资源数据（HTTP ${download.status}）`)
     }
+    stage = 'download_read'
     const reader = download.body.getReader()
-    let sent = 0
-    const finish = async () => { cleanup(); await reader.cancel().catch(() => {}); abort() }
-    const stream = new ReadableStream<Uint8Array>({
-      async pull(streamController) {
-        try {
-          const chunk = await reader.read()
-          if (chunk.done) {
-            if (sent !== target) throw new Error('资源数据提前结束')
-            streamController.close()
-            await finish()
-            return
-          }
-          const value = chunk.value.subarray(0, target - sent)
-          sent += value.byteLength
-          streamController.enqueue(value)
-          if (sent === target) { streamController.close(); await finish() }
-        } catch {
-          streamController.error(new Error('首次下载中断，请重试'))
-          await finish()
-        }
-      },
-      cancel: finish,
-    })
-    return new Response(stream, {
-      headers: { ...safeHeaders(), 'Content-Type': 'application/octet-stream', 'X-Mirror-Target-Bytes': String(target) },
+    const bytes = new Uint8Array(target)
+    let received = 0
+    try {
+      while (received < target) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = value.subarray(0, target - received)
+        bytes.set(chunk, received)
+        received += chunk.byteLength
+      }
+    } finally {
+      const cancellation = reader.cancel().catch(() => {})
+      abort()
+      await cancellation
+    }
+    if (received !== target) return downloadFailure(stage, `下载数据提前结束：收到 ${received} 字节，预期 ${target} 字节`)
+    return new Response(bytes, {
+      headers: { ...safeHeaders(), 'Content-Type': 'application/octet-stream', 'Content-Length': String(target), 'X-Mirror-Target-Bytes': String(target) },
     })
   } catch (error) {
+    const known = error instanceof Error && /可信域名|下载跳转/.test(error.message) ? error.message : ''
+    return downloadFailure(stage, known || (request.signal?.aborted ? '操作已暂停' : timedOut ? '连接超时，请继续处理当前订单' : '连接失败或数据中断，请继续处理当前订单'))
+  } finally {
     cleanup()
     abort()
-    throw error
   }
 }
 

@@ -87,6 +87,9 @@ export async function redeem(order: Order, signal: AbortSignal, onProgress: (byt
   } catch (error) {
     if (signal.aborted) throw new Error('操作已暂停')
     if (controller.signal.aborted) throw new Error('首次下载超时，请重试')
+    if (error instanceof TypeError || (error instanceof Error && /network error|failed to fetch|load failed/i.test(error.message))) {
+      throw new Error('首次下载连接中断，CDK 已保存；请继续处理当前订单，无需重新付款')
+    }
     throw error
   } finally {
     clearTimeout(timeout)

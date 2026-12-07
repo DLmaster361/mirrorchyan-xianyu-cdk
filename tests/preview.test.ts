@@ -66,4 +66,9 @@ describe('Makers 预览鉴权', () => {
     expect(fetcher.mock.calls[0][1]?.credentials).toBe('same-origin')
     expect(String(fetcher.mock.calls[0][1]?.body)).not.toContain('preview-secret')
   })
+  it('浏览器下载网络异常提示继续同一订单，不再显示裸 network error', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(new TypeError('network error')))
+    const order = { cdk: 'test-cdk', snapshot: { rid: 'Test', os: '', arch: '', channel: 'stable', downloadMiB: 1 } } as Order
+    await expect(redeem(order, new AbortController().signal, () => {})).rejects.toThrow('无需重新付款')
+  })
 })
