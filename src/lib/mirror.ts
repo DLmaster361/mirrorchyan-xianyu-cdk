@@ -4,6 +4,7 @@ import { requestJson } from './http'
 import { nonJsonError, previewRequestUrl } from './preview'
 import { resolvePaymentUrl } from './payment'
 import { PLATFORM_ID } from './platform'
+import type { CdkStatus } from './stock'
 
 const base = (import.meta.env.VITE_MIRROR_BASE || '/bridge/mirror').replace(/\/$/, '')
 const redeemUrl = import.meta.env.VITE_REDEEM_URL || '/bridge/redeem'
@@ -41,6 +42,24 @@ export async function queryPayment(id: string, signal?: AbortSignal) {
   const result = await requestJson<MirrorResult<{ cdk?: string; expired_at?: string }>>(`${base}/api/billing/order/query?${query}`, { signal })
   if (result.code !== 0 || !result.data?.cdk?.trim()) return null
   return { cdk: result.data.cdk.trim(), expiresAt: result.data.expired_at }
+}
+
+// The official order lookup supplies expiry without triggering a resource download.
+export async function queryCdk(cdk: string, signal?: AbortSignal): Promise<CdkStatus> {
+  const query = new URLSearchParams({ cdk: cdk.trim() })
+  const result = await requestJson<MirrorResult<{ cdk?: string; expired_at?: string }>>(`${base}/api/billing/order/query?${query}`, { signal })
+    .catch(() => { throw new Error(signal?.aborted ? '操作已暂停' : 'CDK 状态查询失败，本次未修改库存，请重试') })
+  if (result.code === 21002 && result.ec === 404) return { available: false }
+  if (result.code !== 0 && result.ec !== 200) throw new Error('CDK 状态查询失败，本次未修改库存，请重试')
+  if (result.data?.cdk?.trim() !== cdk.trim() || typeof result.data.expired_at !== 'string') {
+    throw new Error('CDK 查询结果不完整，本次未修改库存')
+  }
+  // Official timestamps without an offset use China Standard Time.
+  let timestamp = result.data.expired_at.trim().replace(' ', 'T')
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(timestamp)) timestamp += '+08:00'
+  const expiresAt = Date.parse(timestamp)
+  if (!Number.isFinite(expiresAt)) throw new Error('CDK 到期时间无效，本次未修改库存')
+  return { available: true, expiresAt }
 }
 
 export async function preflightResource(snapshot: Snapshot, signal?: AbortSignal) {

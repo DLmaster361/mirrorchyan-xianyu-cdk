@@ -2,6 +2,7 @@ import type { Card, ImportReceipt, Order, Settings } from '../types'
 import { normalizeBase, persistSettings } from './storage'
 import { requestJson } from './http'
 import { cdkFingerprint, insertCdk } from './stock'
+import { queryCdk } from './mirror'
 
 interface XianyuResponse<T> { success?: boolean; data?: T; message?: string; token?: string; refresh_token?: string }
 
@@ -82,7 +83,8 @@ export class XianyuClient {
     const card = await this.card(order.snapshot.cardId, signal)
     const markers = card.mirrorchyan_imports ?? {}
     if (markers[fingerprint]) return 'existing'
-    const content = insertCdk(card.data_content || '', order.cdk, order.snapshot.kind)
+    const content = await insertCdk(card.data_content || '', order.cdk, order.snapshot.kind, cdk => queryCdk(cdk, signal))
+    signal?.throwIfAborted()
     const latest = await this.card(card.id, signal)
     if (latest.mirrorchyan_imports?.[fingerprint]) return 'existing'
     if ((latest.data_content || '') !== (card.data_content || '') || JSON.stringify(latest.mirrorchyan_imports ?? {}) !== JSON.stringify(markers)) {

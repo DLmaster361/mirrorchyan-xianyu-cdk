@@ -45,6 +45,12 @@ describe('受限官方接口网关', () => {
     expect(String(fetcher.mock.calls[0][0])).toBe('https://mirrorchyan.com/api/billing/order/query?custom_order_id=abc')
     expect(fetcher.mock.calls[0][1]?.headers).toEqual({ Accept: 'application/json' })
   })
+  it('CDK 状态查询仅转发卡密参数，保留禁止缓存', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ec: 200, code: 0, data: {} }))
+    const response = await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/billing/order/query?cdk=test-key&eo_token=secret&url=https://evil.example'), fetcher)
+    expect(String(fetcher.mock.calls[0][0])).toBe('https://mirrorchyan.com/api/billing/order/query?cdk=test-key')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+  })
   it('拒绝 1–5 MiB 之外的首次下载长度', async () => {
     const fetcher = vi.fn<typeof fetch>()
     for (const bytes of [0, MIB - 1, 5 * MIB + 1, 1.2]) {

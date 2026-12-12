@@ -1,27 +1,49 @@
-import { describe, expect, it } from 'vitest'
-import { insertCdk } from '../src/lib/stock'
+import { describe, expect, it, vi } from 'vitest'
+import { insertCdk, type CdkStatus } from '../src/lib/stock'
+
+const now = () => 1000
+const states: Record<string, CdkStatus> = {
+  SHORT: { available: true, expiresAt: 2000 }, NEW: { available: true, expiresAt: 3000 },
+  LONG: { available: true, expiresAt: 4000 }, EXPIRED: { available: true, expiresAt: 1000 }, MISSING: { available: false },
+}
+const query = async (cdk: string) => states[cdk]!
 
 describe('CDK 库存规则', () => {
-  it('临时卡在原列表中点插入两行，末尾追加三行', () => {
-    expect(insertCdk('A\nB\nC\nD', 'NEW', 'temporary')).toBe('A\nB\nNEW\nNEW\nC\nD\nNEW\nNEW\nNEW')
+  it('临时卡五行按剩余时间插入，并保留原卡密的重复行数', async () => {
+    expect(await insertCdk('LONG\nSHORT\nLONG', 'NEW', 'temporary', query, now))
+      .toBe(['SHORT', ...Array(5).fill('NEW'), 'LONG', 'LONG'].join('\n'))
   })
-  it('奇数列表按 floor(n/2) 定位中点', () => {
-    expect(insertCdk('A\nB\nC', 'NEW', 'temporary')).toBe('A\nNEW\nNEW\nB\nC\nNEW\nNEW\nNEW')
+  it('独享卡只加一行，优先排列快到期的卡密', async () => {
+    expect(await insertCdk('LONG\r\nSHORT\r\n', 'NEW', 'exclusive', query, now)).toBe('SHORT\nNEW\nLONG')
   })
-  it('空列表仍写入五行同一 CDK', () => {
-    expect(insertCdk('', 'NEW', 'temporary')).toBe(Array(5).fill('NEW').join('\n'))
+  it('空列表仍写入五行同一 CDK，查询只执行一次', async () => {
+    const lookup = vi.fn(query)
+    expect(await insertCdk('', 'NEW', 'temporary', lookup, now)).toBe(Array(5).fill('NEW').join('\n'))
+    expect(lookup).toHaveBeenCalledTimes(1)
   })
-  it('独享卡只在末尾追加一行', () => {
-    expect(insertCdk('A\r\nB\r\n', 'NEW', 'exclusive')).toBe('A\nB\nNEW')
+  it('清除已到期及官方确认不存在的行，不补回已经消耗的重复行', async () => {
+    const lookup = vi.fn(query)
+    expect(await insertCdk('EXPIRED\nSHORT\nMISSING\nEXPIRED', 'NEW', 'exclusive', lookup, now)).toBe('SHORT\nNEW')
+    expect(lookup).toHaveBeenCalledTimes(4)
   })
-  it('保留现有非空行内容与顺序', () => {
-    expect(insertCdk(' A \n\n B \n', ' NEW ', 'exclusive')).toBe(' A \n B \nNEW')
+  it('剩余时间相同时保留原行顺序与内容', async () => {
+    expect(await insertCdk(' LONG \n\n SHORT \n', ' NEW ', 'exclusive', async () => states.NEW!, now)).toBe(' LONG \n SHORT \nNEW')
   })
-  it('存在无凭据的相同卡密时拒绝再次录入', () => {
-    expect(() => insertCdk('A\n NEW \nB', 'NEW', 'temporary')).toThrow('已存在')
+  it('新 CDK 失效或在查询期间到期时拒绝入列', async () => {
+    await expect(insertCdk('SHORT', 'MISSING', 'temporary', query, now)).rejects.toThrow('新 CDK 不可用')
+    await expect(insertCdk('SHORT', 'NEW', 'temporary', query, () => 3000)).rejects.toThrow('新 CDK 不可用')
   })
-  it('拒绝空白和多行 CDK', () => {
-    expect(() => insertCdk('', ' ', 'temporary')).toThrow()
-    expect(() => insertCdk('', 'A\nB', 'exclusive')).toThrow()
+  it('状态未知或到期时间缺失时失败，不生成缩减后的库存', async () => {
+    await expect(insertCdk('LONG', 'NEW', 'temporary', async () => { throw new Error('查询失败') }, now)).rejects.toThrow('查询失败')
+    await expect(insertCdk('LONG', 'NEW', 'temporary', async () => ({ available: true }), now)).rejects.toThrow('到期时间无效')
+  })
+  it('存在无凭据的相同卡密时拒绝再次录入', async () => {
+    const lookup = vi.fn(query)
+    await expect(insertCdk('SHORT\n NEW \nLONG', 'NEW', 'temporary', lookup, now)).rejects.toThrow('已存在')
+    expect(lookup).not.toHaveBeenCalled()
+  })
+  it('拒绝空白和多行 CDK', async () => {
+    await expect(insertCdk('', ' ', 'temporary', query)).rejects.toThrow()
+    await expect(insertCdk('', 'A\nB', 'exclusive', query)).rejects.toThrow()
   })
 })
