@@ -12,6 +12,14 @@ export async function insertCdk(content: string, cdk: string, kind: CardKind, qu
   const lines = stockLines(content)
   if (lines.some(line => line.trim() === key)) throw new Error('卡券列表已存在此 CDK，但没有本工具的录入凭据；请人工核对，避免重复录入')
   const candidates = [...lines, ...Array<string>(kind === 'temporary' ? 5 : 1).fill(key)]
+  return sortStock(candidates, query, now, key)
+}
+
+export async function reorderCdks(content: string, query: (cdk: string) => Promise<CdkStatus>, now = Date.now): Promise<string> {
+  return sortStock(stockLines(content), query, now)
+}
+
+async function sortStock(candidates: string[], query: (cdk: string) => Promise<CdkStatus>, now: () => number, requiredKey?: string): Promise<string> {
   const statuses = new Map<string, CdkStatus>()
   // Query each key once, sequentially; unknown states must never remove inventory.
   for (const line of candidates) {
@@ -27,7 +35,7 @@ export async function insertCdk(content: string, cdk: string, kind: CardKind, qu
     const status = statuses.get(value)!
     return status.available && status.expiresAt > timestamp
   }
-  if (!usable(key)) throw new Error('新 CDK 不可用或已到期，本次未修改库存')
+  if (requiredKey && !usable(requiredKey)) throw new Error('新 CDK 不可用或已到期，本次未修改库存')
   return candidates.filter(line => usable(line.trim()))
     .sort((a, b) => {
       const first = statuses.get(a.trim())!

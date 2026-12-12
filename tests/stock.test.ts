@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { insertCdk, type CdkStatus } from '../src/lib/stock'
+import { insertCdk, reorderCdks, type CdkStatus } from '../src/lib/stock'
 
 const now = () => 1000
 const states: Record<string, CdkStatus> = {
@@ -10,6 +10,15 @@ const states: Record<string, CdkStatus> = {
 const query = async (cdk: string) => states[cdk]!
 
 describe('CDK 库存规则', () => {
+  it('只重排现有行，保留次数耗尽的重复行，不增加新卡密', async () => {
+    expect(await reorderCdks('QUOTA_SHORT\nLONG\nEXPIRED\nSHORT\nQUOTA_SHORT', query, now)).toBe('SHORT\nLONG\nQUOTA_SHORT\nQUOTA_SHORT')
+    expect(await reorderCdks('', query, now)).toBe('')
+  })
+  it('每日下载次数恢复后可以重新进入可下载组', async () => {
+    const content = 'LONG\nQUOTA_SHORT'
+    expect(await reorderCdks(content, query, now)).toBe(content)
+    expect(await reorderCdks(content, async cdk => ({ ...states[cdk]!, downloadAvailable: true }) as CdkStatus, now)).toBe('QUOTA_SHORT\nLONG')
+  })
   it('临时卡五行按剩余时间插入，并保留原卡密的重复行数', async () => {
     expect(await insertCdk('LONG\nSHORT\nLONG', 'NEW', 'temporary', query, now))
       .toBe(['SHORT', ...Array(5).fill('NEW'), 'LONG', 'LONG'].join('\n'))

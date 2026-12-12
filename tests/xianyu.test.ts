@@ -40,6 +40,38 @@ beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('闲鱼卡券写入与恢复', () => {
+  it('仅重排现有库存，不新增卡密或修改录入凭据', async () => {
+    const markers = { original: { orderId: 'old', rows: 5, kind: 'temporary' as const, at: order.createdAt } }
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'QUOTA\nLONG\nSHORT\nQUOTA', mirrorchyan_imports: markers }, false, { LONG: '2032-01-01T00:00:00+08:00' }, ['QUOTA'])
+    expect(await mock.client.reorderCard(7, order.snapshot)).toBe('updated')
+    expect(mock.card.data_content).toBe('SHORT\nLONG\nQUOTA\nQUOTA')
+    expect(mock.card.mirrorchyan_imports).toEqual(markers)
+    const write = mock.fetcher.mock.calls.find(([, init]) => init?.method === 'PUT')
+    expect(Object.keys(JSON.parse(write![1]!.body as string))).toEqual(['data_content'])
+    expect(mock.fetcher.mock.calls.some(([input]) => String(input).includes('/download/'))).toBe(false)
+  })
+  it('库存顺序未变或为空时不发送 PUT', async () => {
+    for (const content of ['', 'A\nB\nB']) {
+      const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: content })
+      expect(await mock.client.reorderCard(7, order.snapshot)).toBe('unchanged')
+      expect(mock.fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+    }
+  })
+  it('排序查询期间发货导致库存变化时不覆盖', async () => {
+    const card = { id: 7, name: '库存', type: 'data', enabled: true, data_content: 'B\nA' }
+    const mock = setup(card, false, { B: '2032-01-01T00:00:00+08:00' })
+    mock.fetcher.mockImplementationOnce(async () => Response.json({ ...card, data_content: 'B\nA\nA' }))
+    await expect(mock.client.reorderCard(7, order.snapshot)).rejects.toThrow('发生变化')
+    expect(mock.fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+  })
+  it('排序查询失败保留全部原库存，不写入', async () => {
+    const card = { id: 7, name: '库存', type: 'data', enabled: true, data_content: 'B\nA' }
+    const mock = setup(card)
+    mock.fetcher.mockResolvedValueOnce(Response.json(card)).mockRejectedValueOnce(new TypeError('network failure'))
+    await expect(mock.client.reorderCard(7, order.snapshot)).rejects.toThrow('状态查询失败')
+    expect(mock.card.data_content).toBe('B\nA')
+    expect(mock.fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+  })
   it('读取卡券遇到过期访问令牌时自动刷新，再确认连接成功', async () => {
     const settings = { ...defaultSettings(), xianyuUrl: 'https://xianyu.example.com', accessToken: 'expired-access', refreshToken: 'saved-refresh' }
     const fetcher = vi.fn<typeof fetch>()

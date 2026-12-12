@@ -61,6 +61,10 @@ export function useDesk() {
   let disposed = false
   let connectionAttempt = 0
   let connectionPending: Promise<void> | undefined
+  let stockTimer: ReturnType<typeof setTimeout> | undefined
+  let stockController: AbortController | undefined
+  let sortingStock = false
+  const stockInterval = 10 * 60 * 1000
 
   function save() {
     if (storageError.value) throw new Error(storageError.value)
@@ -70,11 +74,63 @@ export function useDesk() {
 
   watch(settings, () => { if (!storageError.value) { try { save() } catch {} } }, { deep: true })
   watch(() => settings.xianyuUrl, () => {
+    stockController?.abort()
     connectionAttempt++
     connected.value = false
     cards.value = []
     connectionError.value = ''
   }, { flush: 'sync' })
+  watch(() => [settings.rid, settings.os, settings.arch, settings.channel, JSON.stringify(settings.targets)], () => {
+    stockController?.abort()
+  }, { flush: 'sync' })
+
+  function scheduleStockSort() {
+    clearTimeout(stockTimer)
+    if (disposed || !connected.value) return
+    stockTimer = setTimeout(async () => {
+      try { await reorderStock() }
+      finally { scheduleStockSort() }
+    }, stockInterval)
+  }
+
+  watch(connected, value => {
+    if (!value) stockController?.abort()
+    scheduleStockSort()
+  }, { flush: 'sync' })
+
+  async function reorderStock() {
+    if (disposed || !connected.value || connecting.value || busy.value || batchRunning.value || sortingStock
+      || storageError.value || !configReady.value || !navigator.locks) return
+    if (active.value && ['waiting', 'paid', 'redeeming', 'importing'].includes(active.value.phase)) return
+    // Share the order lock across tabs; a busy tab skips this cycle without queuing.
+    await navigator.locks.request('mirror-desk:workflow', { ifAvailable: true }, async lock => {
+      if (!lock || disposed || !connected.value || busy.value || batchRunning.value || connecting.value || storageError.value || !configReady.value) return
+      const ids = [...new Set(Object.values(settings.targets).map(Number).filter(id => Number.isSafeInteger(id) && id > 0))]
+      if (!ids.length) return
+      sortingStock = true
+      busy.value = true
+      stockController = new AbortController()
+      const signal = stockController.signal
+      const resource = { rid: settings.rid.trim(), os: settings.os.trim(), arch: settings.arch.trim(), channel: settings.channel }
+      try {
+        const client = new XianyuClient(settings)
+        for (const id of ids) {
+          signal.throwIfAborted()
+          await client.reorderCard(id, resource, signal)
+        }
+      } catch (error) {
+        if (!disposed && !signal.aborted) {
+          notice.value = `卡券自动排序未完成：${error instanceof Error ? error.message : '请稍后重试'}`
+          if (error instanceof XianyuUnavailableError) {
+            connected.value = false
+            connectionError.value = error.message
+          }
+        }
+      } finally { busy.value = false; sortingStock = false; stockController = undefined }
+    }).catch(() => {
+      if (!disposed) notice.value = '卡券自动排序未完成：无法获取浏览器操作锁'
+    })
+  }
 
   function record(order: Order, text: string) {
     order.events.push({ at: new Date().toISOString(), text })
@@ -97,6 +153,7 @@ export function useDesk() {
   }
 
   function connect(username = '', password = ''): Promise<void> {
+    if (sortingStock) return Promise.resolve()
     if (connectionPending) return connectionPending
     const attempt = ++connectionAttempt
     connecting.value = true
@@ -378,11 +435,12 @@ export function useDesk() {
     if (order.phase === 'waiting') { pollingStarted = Date.now(); schedulePoll() }
   }
 
-  onBeforeUnmount(() => { disposed = true; controller?.abort(); clearTimeout(timer) })
+  onBeforeUnmount(() => { disposed = true; controller?.abort(); stockController?.abort(); clearTimeout(timer); clearTimeout(stockTimer) })
   const onStorage = (event: StorageEvent) => {
     if (event.key?.startsWith('mirror-desk:')) {
       clearTimeout(timer)
       controller?.abort()
+      stockController?.abort()
       if (batchRunning.value) batch.value!.status = 'paused'
       notice.value = '其他标签页更新了本地数据。请刷新当前页面后继续，避免使用旧订单状态'
       storageError.value = notice.value

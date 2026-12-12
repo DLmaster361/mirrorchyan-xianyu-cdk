@@ -1,7 +1,7 @@
-import type { Card, ImportReceipt, Order, Settings } from '../types'
+import type { Card, ImportReceipt, Order, Settings, Snapshot } from '../types'
 import { normalizeBase, persistSettings } from './storage'
 import { requestJson } from './http'
-import { cdkFingerprint, insertCdk } from './stock'
+import { cdkFingerprint, insertCdk, reorderCdks } from './stock'
 import { queryCdk } from './mirror'
 
 interface XianyuResponse<T> { success?: boolean; data?: T; message?: string; token?: string; refresh_token?: string }
@@ -74,6 +74,29 @@ export class XianyuClient {
     if (card.id !== id || card.type !== 'data' || card.enabled === false) throw new Error('目标卡券不存在、未启用或不是批量数据卡券')
     if (typeof card.data_content !== 'string' && card.data_content != null) throw new Error('目标卡券内容格式不兼容')
     return card
+  }
+
+  async reorderCard(id: number, resource: Pick<Snapshot, 'rid' | 'os' | 'arch' | 'channel'>, signal?: AbortSignal): Promise<'updated' | 'unchanged'> {
+    const card = await this.card(id, signal)
+    const content = await reorderCdks(card.data_content || '', cdk => queryCdk(cdk, resource, signal))
+    signal?.throwIfAborted()
+    if (content === (card.data_content || '')) return 'unchanged'
+    const latest = await this.card(id, signal)
+    if ((latest.data_content || '') !== (card.data_content || '')
+      || JSON.stringify(latest.mirrorchyan_imports ?? {}) !== JSON.stringify(card.mirrorchyan_imports ?? {})) {
+      throw new Error('卡券库存刚刚发生变化，本次未写入，等待下次排序')
+    }
+    signal?.throwIfAborted()
+    try {
+      // Reordering never adds rows or alters import receipts.
+      await this.request(`/cards/${id}`, { method: 'PUT', signal, body: JSON.stringify({ data_content: content }) })
+      const verified = await this.card(id, signal)
+      if ((verified.data_content || '') !== content) throw new Error('卡券排序写入结果未确认，将在下次重新读取库存')
+    } catch (error) {
+      if (error instanceof XianyuUnavailableError) throw new XianyuUnavailableError(error.message, true)
+      throw error
+    }
+    return 'updated'
   }
 
   async importCdk(order: Order, signal?: AbortSignal): Promise<'inserted' | 'existing'> {
