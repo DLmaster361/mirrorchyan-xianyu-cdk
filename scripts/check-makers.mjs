@@ -37,6 +37,12 @@ try {
     assert.equal(cdkStatus.status, 200)
     assert.equal(calls.at(-1).url, 'https://mirrorchyan.com/api/billing/order/query?cdk=test-key')
     assert.equal(cdkStatus.headers.get('Cache-Control'), 'no-store')
+    const previousCalls = calls.length
+    const eligibility = await onRequest({ request: new Request('https://desk.example.com/bridge/mirror/api/resources/Test/latest?cdk=test-key&os=win&arch=x64&channel=stable&eo_token=private') })
+    assert.equal(eligibility.status, 200)
+    assert.equal(calls.length, previousCalls + 1, 'Eligibility checks must not follow download links')
+    const forwarded = new URL(calls.at(-1).url)
+    assert.deepEqual(Object.fromEntries(forwarded.searchParams), { cdk: 'test-key', os: 'win', arch: 'x64', channel: 'stable', user_agent: 'mirrorchyan-xianyu-cdk' })
     const blocked = await onRequest({ request: new Request('https://desk.example.com/bridge/mirror/api/admin/users') })
     assert.equal(blocked.status, 404)
     const crossSite = await onRequest({ request: new Request('https://desk.example.com/bridge/mirror/api/misc/plan', { headers: { Origin: 'https://other.example.com' } }) })

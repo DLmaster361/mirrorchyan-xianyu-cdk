@@ -4,7 +4,7 @@ export function stockLines(content: string): string[] {
   return content.split(/\r?\n/).filter(line => line.trim().length > 0)
 }
 
-export interface CdkStatus { available: boolean; expiresAt?: number }
+export type CdkStatus = { available: false } | { available: true; expiresAt: number; downloadAvailable: boolean }
 
 export async function insertCdk(content: string, cdk: string, kind: CardKind, query: (cdk: string) => Promise<CdkStatus>, now = Date.now): Promise<string> {
   const key = cdk.trim()
@@ -25,11 +25,16 @@ export async function insertCdk(content: string, cdk: string, kind: CardKind, qu
   const timestamp = now()
   const usable = (value: string) => {
     const status = statuses.get(value)!
-    return status.available && status.expiresAt! > timestamp
+    return status.available && status.expiresAt > timestamp
   }
   if (!usable(key)) throw new Error('新 CDK 不可用或已到期，本次未修改库存')
   return candidates.filter(line => usable(line.trim()))
-    .sort((a, b) => statuses.get(a.trim())!.expiresAt! - statuses.get(b.trim())!.expiresAt!)
+    .sort((a, b) => {
+      const first = statuses.get(a.trim())!
+      const second = statuses.get(b.trim())!
+      if (!first.available || !second.available) return 0
+      return Number(second.downloadAvailable) - Number(first.downloadAvailable) || first.expiresAt - second.expiresAt
+    })
     .join('\n')
 }
 

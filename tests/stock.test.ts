@@ -3,8 +3,9 @@ import { insertCdk, type CdkStatus } from '../src/lib/stock'
 
 const now = () => 1000
 const states: Record<string, CdkStatus> = {
-  SHORT: { available: true, expiresAt: 2000 }, NEW: { available: true, expiresAt: 3000 },
-  LONG: { available: true, expiresAt: 4000 }, EXPIRED: { available: true, expiresAt: 1000 }, MISSING: { available: false },
+  SHORT: { available: true, expiresAt: 2000, downloadAvailable: true }, NEW: { available: true, expiresAt: 3000, downloadAvailable: true },
+  LONG: { available: true, expiresAt: 4000, downloadAvailable: true }, EXPIRED: { available: true, expiresAt: 1000, downloadAvailable: false }, MISSING: { available: false },
+  QUOTA_SHORT: { available: true, expiresAt: 1500, downloadAvailable: false }, QUOTA_LONG: { available: true, expiresAt: 5000, downloadAvailable: false },
 }
 const query = async (cdk: string) => states[cdk]!
 
@@ -21,6 +22,14 @@ describe('CDK 库存规则', () => {
     expect(await insertCdk('', 'NEW', 'temporary', lookup, now)).toBe(Array(5).fill('NEW').join('\n'))
     expect(lookup).toHaveBeenCalledTimes(1)
   })
+  it('下载可用性优先于剩余时间，次数耗尽卡全部放到最后且不删除', async () => {
+    expect(await insertCdk('QUOTA_LONG\nQUOTA_SHORT\nLONG\nSHORT\nQUOTA_SHORT', 'NEW', 'exclusive', query, now))
+      .toBe('SHORT\nNEW\nLONG\nQUOTA_SHORT\nQUOTA_SHORT\nQUOTA_LONG')
+  })
+  it('新 CDK 今日次数耗尽仍可入列，在不可下载组中按时间排序', async () => {
+    expect(await insertCdk('QUOTA_LONG\nLONG', 'QUOTA_SHORT', 'temporary', query, now))
+      .toBe(['LONG', ...Array(5).fill('QUOTA_SHORT'), 'QUOTA_LONG'].join('\n'))
+  })
   it('清除已到期及官方确认不存在的行，不补回已经消耗的重复行', async () => {
     const lookup = vi.fn(query)
     expect(await insertCdk('EXPIRED\nSHORT\nMISSING\nEXPIRED', 'NEW', 'exclusive', lookup, now)).toBe('SHORT\nNEW')
@@ -35,7 +44,7 @@ describe('CDK 库存规则', () => {
   })
   it('状态未知或到期时间缺失时失败，不生成缩减后的库存', async () => {
     await expect(insertCdk('LONG', 'NEW', 'temporary', async () => { throw new Error('查询失败') }, now)).rejects.toThrow('查询失败')
-    await expect(insertCdk('LONG', 'NEW', 'temporary', async () => ({ available: true }), now)).rejects.toThrow('到期时间无效')
+    await expect(insertCdk('LONG', 'NEW', 'temporary', async () => ({ available: true, expiresAt: NaN, downloadAvailable: true }), now)).rejects.toThrow('到期时间无效')
   })
   it('存在无凭据的相同卡密时拒绝再次录入', async () => {
     const lookup = vi.fn(query)

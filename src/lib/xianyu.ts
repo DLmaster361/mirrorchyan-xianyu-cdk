@@ -83,7 +83,7 @@ export class XianyuClient {
     const card = await this.card(order.snapshot.cardId, signal)
     const markers = card.mirrorchyan_imports ?? {}
     if (markers[fingerprint]) return 'existing'
-    const content = await insertCdk(card.data_content || '', order.cdk, order.snapshot.kind, cdk => queryCdk(cdk, signal))
+    const content = await insertCdk(card.data_content || '', order.cdk, order.snapshot.kind, cdk => queryCdk(cdk, order.snapshot, signal))
     signal?.throwIfAborted()
     const latest = await this.card(card.id, signal)
     if (latest.mirrorchyan_imports?.[fingerprint]) return 'existing'

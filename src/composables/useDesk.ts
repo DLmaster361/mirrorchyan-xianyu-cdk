@@ -306,7 +306,7 @@ export function useDesk() {
           try {
             const result = await new XianyuClient(settings).importCdk(order, signal)
             order.importedAt = new Date().toISOString()
-            record(order, result === 'existing' ? '已核对现有录入凭据，未重复写入' : `录入完成：${order.snapshot.kind === 'temporary' ? '5 行' : '1 行'}，已按可用状态与剩余时间排序`)
+            record(order, result === 'existing' ? '已核对现有录入凭据，未重复写入' : `录入完成：${order.snapshot.kind === 'temporary' ? '5 行' : '1 行'}，优先可下载，再按剩余有效时间排序`)
           } catch (error) {
             if (!(error instanceof XianyuUnavailableError) || signal.aborted) throw error
             skipImport = true

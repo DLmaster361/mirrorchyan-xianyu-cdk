@@ -10,7 +10,7 @@ const order: Order = {
   snapshot: { xianyuUrl: 'https://xianyu.example.com', cardId: 7, cardName: '临时月卡', rid: 'Test', os: '', arch: '', channel: 'stable', downloadMiB: 2, plan: 'monthly', kind: 'temporary', payment: 'alipay' },
 }
 
-function setup(card: Card, failAfterWrite = false, expiry: Record<string, string | null> = {}) {
+function setup(card: Card, failAfterWrite = false, expiry: Record<string, string | null> = {}, quotaExhausted: string[] = []) {
   let current = structuredClone(card)
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
     const url = new URL(String(input), 'https://desk.example.com')
@@ -18,6 +18,10 @@ function setup(card: Card, failAfterWrite = false, expiry: Record<string, string
       const cdk = url.searchParams.get('cdk')
       if (expiry[cdk!] === null) return Response.json({ ec: 404, code: 21002 })
       return Response.json({ ec: 200, code: 0, data: { cdk, expired_at: expiry[cdk!] ?? (cdk === order.cdk ? '2031-01-01T00:00:00+08:00' : '2030-01-01T00:00:00+08:00') } })
+    }
+    if (url.pathname.endsWith('/latest')) {
+      if (quotaExhausted.includes(url.searchParams.get('cdk')!)) return Response.json({ code: 7003 }, { status: 403 })
+      return Response.json({ code: 0, data: { version_name: 'v1', url: 'https://mirrorchyan.com/api/resources/download/test' } })
     }
     if (init?.method === 'PUT') {
       const patch = JSON.parse(init.body as string)
@@ -80,6 +84,16 @@ describe('闲鱼卡券写入与恢复', () => {
     await expect(mock.client.importCdk(order)).rejects.toThrow('新 CDK 不可用')
     expect(mock.card.data_content).toBe('A\nB')
     expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
+  })
+  it('先按下载可用性分组再按有效期排序，次数耗尽的重复行全部保留在末尾', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'QUOTA\nLONG\nQUOTA' }, false, {
+      QUOTA: '2029-01-01T00:00:00+08:00', LONG: '2032-01-01T00:00:00+08:00',
+    }, ['QUOTA'])
+    await mock.client.importCdk(order)
+    expect(mock.card.data_content).toBe([...Array(5).fill(order.cdk), 'LONG', 'QUOTA', 'QUOTA'].join('\n'))
+    const updates = mock.fetcher.mock.calls.filter(([input]) => String(input).includes('/latest?'))
+    expect(updates).toHaveLength(3)
+    expect(mock.fetcher.mock.calls.some(([input]) => String(input).includes('/download/'))).toBe(false)
   })
   it('已经消耗的 CDK 仍通过持久凭据阻止重新补入', async () => {
     const fingerprint = await cdkFingerprint(order.cdk!)
