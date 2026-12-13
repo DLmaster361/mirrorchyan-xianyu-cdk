@@ -4,7 +4,7 @@ export function stockLines(content: string): string[] {
   return content.split(/\r?\n/).filter(line => line.trim().length > 0)
 }
 
-export type CdkStatus = { available: false } | { available: true; expiresAt: number; downloadAvailable: boolean }
+export type CdkStatus = { available: false } | { available: true; expiresAt: number; downloadAvailable: boolean; unavailableReason?: 'quota' | 'restricted' }
 
 export async function insertCdk(content: string, cdk: string, kind: CardKind, query: (cdk: string) => Promise<CdkStatus>, now = Date.now): Promise<string> {
   const key = cdk.trim()

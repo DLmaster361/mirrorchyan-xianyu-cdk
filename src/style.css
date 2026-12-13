@@ -3371,6 +3371,22 @@ input::placeholder {
   }
 }
 
+.stock-activity { margin-bottom: 22px; padding: 17px 22px; }
+.stock-activity-top,.stock-log-head,.stock-times { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.stock-activity-top strong { font-size: 15px; }
+.stock-state { margin-left: 12px; color: #796994; font-size: 13px; }
+.stock-result { margin: 10px 0; font-size: 14px; overflow-wrap: anywhere; }
+.stock-times { justify-content: flex-start; gap: 8px 24px; color: #92899e; font-size: 12px; }
+.stock-log { margin-top: 12px; font-size: 13px; }
+.stock-log summary { cursor: pointer; color: #796994; }
+.stock-log article { padding-top: 12px; margin-top: 12px; border-top: 1px solid #eee9f5; }
+.stock-log-head { color: #92899e; }
+.stock-log p { margin: 6px 0; overflow-wrap: anywhere; }
+.stock-log ul { margin: 8px 0; padding-left: 18px; }
+.stock-log li { margin: 7px 0; }
+.stock-log li strong,.stock-log li span { display: block; font-size: 12px; line-height: 1.8; }
+.stock-log li span { color: #92899e; overflow-wrap: anywhere; }
+
 @media (prefers-reduced-motion:reduce) {
   *,*:before,*:after {
     animation: none !important;

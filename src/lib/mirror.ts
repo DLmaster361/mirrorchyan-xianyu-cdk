@@ -68,7 +68,9 @@ export async function queryCdk(cdk: string, snapshot: Pick<Snapshot, 'rid' | 'os
   ).catch(() => { throw new Error(signal?.aborted ? '操作已暂停' : 'CDK 下载状态查询失败，本次未修改库存，请重试') })
   if (update.code === 7001 || update.code === 7002) return { available: false }
   // A daily quota rejection is temporary; retain all remaining rows for later use.
-  if ([7003, 7004, 7005, 8009].includes(update.code ?? -1)) return { available: true, expiresAt, downloadAvailable: false }
+  if ([7003, 7004, 7005, 8009].includes(update.code ?? -1)) return {
+    available: true, expiresAt, downloadAvailable: false, unavailableReason: update.code === 7003 ? 'quota' : 'restricted',
+  }
   if (update.code !== 0 || !update.data?.version_name || !update.data.url) {
     throw new Error('无法确认 CDK 下载状态，请检查资源配置或稍后重试；本次未修改库存')
   }

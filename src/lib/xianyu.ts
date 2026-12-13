@@ -1,8 +1,9 @@
 import type { Card, ImportReceipt, Order, Settings, Snapshot } from '../types'
 import { normalizeBase, persistSettings } from './storage'
 import { requestJson } from './http'
-import { cdkFingerprint, insertCdk, reorderCdks } from './stock'
+import { cdkFingerprint, insertCdk, reorderCdks, stockLines, type CdkStatus } from './stock'
 import { queryCdk } from './mirror'
+import type { StockCardResult } from './stock-report'
 
 interface XianyuResponse<T> { success?: boolean; data?: T; message?: string; token?: string; refresh_token?: string }
 
@@ -76,11 +77,27 @@ export class XianyuClient {
     return card
   }
 
-  async reorderCard(id: number, resource: Pick<Snapshot, 'rid' | 'os' | 'arch' | 'channel'>, signal?: AbortSignal): Promise<'updated' | 'unchanged'> {
+  async reorderCard(id: number, resource: Pick<Snapshot, 'rid' | 'os' | 'arch' | 'channel'>, signal?: AbortSignal, onProgress?: (checked: number) => void): Promise<StockCardResult> {
     const card = await this.card(id, signal)
-    const content = await reorderCdks(card.data_content || '', cdk => queryCdk(cdk, resource, signal))
+    const states = new Map<string, CdkStatus>()
+    const content = await reorderCdks(card.data_content || '', async cdk => {
+      const state = await queryCdk(cdk, resource, signal)
+      states.set(cdk, state)
+      onProgress?.(states.size)
+      return state
+    })
+    const values = [...states.values()]
+    const quota = (cdk: string) => { const state = states.get(cdk.trim()); return state?.available && state.unavailableReason === 'quota' }
+    const result: StockCardResult = {
+      id, name: card.name, outcome: 'unchanged', keys: states.size,
+      downloadableKeys: values.filter(state => state.available && state.downloadAvailable).length,
+      quotaKeys: values.filter(state => state.available && state.unavailableReason === 'quota').length,
+      quotaRows: stockLines(content).filter(quota).length,
+      restrictedKeys: values.filter(state => state.available && state.unavailableReason === 'restricted').length,
+      removedRows: stockLines(card.data_content || '').length - stockLines(content).length,
+    }
     signal?.throwIfAborted()
-    if (content === (card.data_content || '')) return 'unchanged'
+    if (content === (card.data_content || '')) return result
     const latest = await this.card(id, signal)
     if ((latest.data_content || '') !== (card.data_content || '')
       || JSON.stringify(latest.mirrorchyan_imports ?? {}) !== JSON.stringify(card.mirrorchyan_imports ?? {})) {
@@ -96,7 +113,7 @@ export class XianyuClient {
       if (error instanceof XianyuUnavailableError) throw new XianyuUnavailableError(error.message, true)
       throw error
     }
-    return 'updated'
+    return { ...result, outcome: 'updated' }
   }
 
   async importCdk(order: Order, signal?: AbortSignal): Promise<'inserted' | 'existing'> {

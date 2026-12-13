@@ -5,6 +5,7 @@ import { BATCH_KEY, defaultSettings, ORDERS_KEY, SETTINGS_KEY } from '../src/lib
 import { MIB } from '../src/types'
 import { XianyuUnavailableError } from '../src/lib/xianyu'
 import { findCdkOrders } from '../src/lib/cdks'
+import { STOCK_LOG_KEY } from '../src/lib/stock-report'
 
 const mocks = vi.hoisted(() => ({
   createPayment: vi.fn(), loadPlan: vi.fn(), loadPlans: vi.fn(), preflightResource: vi.fn(), queryPayment: vi.fn(), redeem: vi.fn(),
@@ -61,7 +62,7 @@ beforeEach(() => {
   mocks.queryPayment.mockResolvedValue({ cdk: 'abcdefghijklmnopqrstuvwx', expiresAt: '2027-01-07T00:00:00Z' })
   mocks.redeem.mockResolvedValue(2 * MIB)
   mocks.importCdk.mockResolvedValue('inserted')
-  mocks.reorderCard.mockResolvedValue('unchanged')
+  mocks.reorderCard.mockImplementation(async (id: number) => ({ id, name: '库存', outcome: 'unchanged', keys: 0, downloadableKeys: 0, quotaKeys: 0, quotaRows: 0, restrictedKeys: 0, removedRows: 0 }))
 })
 afterEach(() => { unmount?.(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
@@ -378,6 +379,71 @@ describe('指定次数循环补货', () => {
 
 describe('定时重排现有卡券', () => {
   const interval = 10 * 60 * 1000
+
+  it('记录十分钟执行时间、下轮时间、每张卡券的限额统计，并在刷新后恢复', async () => {
+    mocks.reorderCard.mockResolvedValueOnce({ id: 7, name: '库存', outcome: 'updated', keys: 3, downloadableKeys: 2, quotaKeys: 1, quotaRows: 5, restrictedKeys: 0, removedRows: 0 })
+    const desk = await readyDesk()
+    expect(desk.stockNextAt.value).toBe(Date.now() + interval)
+    await vi.advanceTimersByTimeAsync(interval)
+    const run = desk.stockRuns.value[0]
+    expect(run.status).toBe('success')
+    expect(run.source).toBe('auto')
+    expect(run.finishedAt).toBeTruthy()
+    expect(run.cards[0]).toMatchObject({ quotaKeys: 1, quotaRows: 5 })
+    expect(run.message).toContain('1 张含今日次数耗尽')
+    expect(desk.stockNextAt.value).toBe(Date.now() + interval)
+    expect(JSON.parse(stored.get(STOCK_LOG_KEY)!)[0].id).toBe(run.id)
+    unmount?.()
+    const restored = mountDesk()
+    expect(restored.stockRuns.value[0]).toEqual(run)
+  })
+
+  it('手动立即整理同样记录来源并重新计算十分钟周期', async () => {
+    const desk = await readyDesk()
+    await vi.advanceTimersByTimeAsync(1000)
+    await desk.sortStockNow()
+    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
+    expect(desk.stockRuns.value[0].source).toBe('manual')
+    expect(desk.stockRuns.value[0].message).toContain('0 张含今日次数耗尽')
+    await vi.advanceTimersByTimeAsync(interval - 1)
+    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.reorderCard).toHaveBeenCalledTimes(2)
+  })
+
+  it('补货与锁占用时留下明确跳过记录，而不是冒充完成', async () => {
+    mocks.queryPayment.mockResolvedValue(null)
+    const desk = await readyDesk()
+    await desk.startOrder()
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(desk.stockRuns.value[0]).toMatchObject({ status: 'skipped', message: '补货任务运行中', cards: [] })
+    desk.stopBatch()
+    vi.stubGlobal('navigator', { locks: { request: async (_name: string, _opts: unknown, callback: (lock: null) => Promise<void>) => callback(null) } })
+    await desk.sortStockNow()
+    expect(desk.stockRuns.value[0]).toMatchObject({ status: 'skipped', message: '另一个标签页正在操作库存', cards: [] })
+  })
+
+  it('运行时显示逐卡券进度，失败不计作已完成并保留错误', async () => {
+    mocks.reorderCard.mockImplementationOnce(async (_id, _resource, _signal, onProgress) => {
+      onProgress(2)
+      throw new Error('状态查询失败')
+    })
+    const desk = await readyDesk()
+    await desk.sortStockNow()
+    expect(desk.stockRuns.value[0].status).toBe('error')
+    expect(desk.stockRuns.value[0].message).toContain('已查 2 个 CDK')
+    expect(desk.stockRuns.value[0].message).toContain('状态查询失败')
+    expect(desk.stockRuns.value[0].cards).toEqual([])
+  })
+
+  it('其他页同步整理记录不会触发订单存储冲突', async () => {
+    const desk = await readyDesk()
+    const handler = vi.mocked(window.addEventListener).mock.calls.find(([name]) => name === 'storage')![1] as unknown as (event: { key: string }) => void
+    await desk.sortStockNow()
+    handler({ key: STOCK_LOG_KEY })
+    expect(desk.storageError.value).toBe('')
+    expect(desk.stockRuns.value).toHaveLength(1)
+  })
 
   it('已连接时每十分钟处理绑定目标，同一 ID 只处理一次且不新增 CDK', async () => {
     const desk = await readyDesk()

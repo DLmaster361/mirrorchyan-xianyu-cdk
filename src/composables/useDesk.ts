@@ -7,6 +7,7 @@ import { XianyuClient, XianyuUnavailableError } from '../lib/xianyu'
 import { isComplete } from '../lib/cdks'
 import { configurationError } from '../lib/configuration'
 import { trackOrder } from '../lib/telemetry'
+import { persistStockRuns, readStockRuns, STOCK_LOG_KEY, type StockRun } from '../lib/stock-report'
 
 export function useDesk() {
   const notice = ref('')
@@ -63,7 +64,11 @@ export function useDesk() {
   let connectionPending: Promise<void> | undefined
   let stockTimer: ReturnType<typeof setTimeout> | undefined
   let stockController: AbortController | undefined
-  let sortingStock = false
+  const sortingStock = ref(false)
+  const stockRuns = ref<StockRun[]>(readStockRuns(settings.xianyuUrl, true))
+  const stockNextAt = ref<number | null>(null)
+  const stockProgress = ref('')
+  const stockLogError = ref('')
   const stockInterval = 10 * 60 * 1000
 
   function save() {
@@ -79,6 +84,7 @@ export function useDesk() {
     connected.value = false
     cards.value = []
     connectionError.value = ''
+    stockRuns.value = readStockRuns(settings.xianyuUrl)
   }, { flush: 'sync' })
   watch(() => [settings.rid, settings.os, settings.arch, settings.channel, JSON.stringify(settings.targets)], () => {
     stockController?.abort()
@@ -86,8 +92,11 @@ export function useDesk() {
 
   function scheduleStockSort() {
     clearTimeout(stockTimer)
+    stockNextAt.value = null
     if (disposed || !connected.value) return
+    stockNextAt.value = Date.now() + stockInterval
     stockTimer = setTimeout(async () => {
+      stockNextAt.value = null
       try { await reorderStock() }
       finally { scheduleStockSort() }
     }, stockInterval)
@@ -98,16 +107,46 @@ export function useDesk() {
     scheduleStockSort()
   }, { flush: 'sync' })
 
-  async function reorderStock() {
-    if (disposed || !connected.value || connecting.value || busy.value || batchRunning.value || sortingStock
-      || storageError.value || !configReady.value || !navigator.locks) return
-    if (active.value && ['waiting', 'paid', 'redeeming', 'importing'].includes(active.value.phase)) return
+  function saveStockLog() {
+    try { persistStockRuns(stockRuns.value); stockLogError.value = '' }
+    catch { stockLogError.value = '整理记录未能保存，刷新后可能丢失' }
+  }
+
+  function stockSkipReason(): string {
+    if (!connected.value) return '闲鱼未连接'
+    if (connecting.value) return '正在连接闲鱼'
+    if (sortingStock.value) return '上一轮整理仍在执行'
+    if (batchRunning.value) return '补货任务运行中'
+    if (busy.value) return '其他操作正在执行'
+    if (storageError.value) return '本地数据状态异常，请刷新页面'
+    if (!configReady.value) return configError.value
+    if (!navigator.locks) return '浏览器不支持操作锁'
+    if (active.value && ['waiting', 'paid', 'redeeming', 'importing'].includes(active.value.phase)) return '当前订单尚未完成，请先处理或暂停'
+    if (!Object.values(settings.targets).some(value => Number.isSafeInteger(Number(value)) && Number(value) > 0)) return '未绑定录入目标卡券'
+    return ''
+  }
+
+  async function reorderStock(source: 'auto' | 'manual' = 'auto') {
+    if (disposed || sortingStock.value) return
+    const run = reactive<StockRun>({ id: crypto.randomUUID(), scope: settings.xianyuUrl, source,
+      startedAt: new Date().toISOString(), status: 'running', message: '等待操作锁', cards: [] })
+    stockRuns.value = [run, ...stockRuns.value].slice(0, 20)
+    const finish = (status: StockRun['status'], message: string) => {
+      run.status = status; run.message = message; run.finishedAt = new Date().toISOString()
+      // Address changes must not write the old system's run into the new scope.
+      if (run.scope === settings.xianyuUrl) saveStockLog()
+    }
+    const reason = stockSkipReason()
+    if (reason) { finish('skipped', reason); return }
+    saveStockLog()
     // Share the order lock across tabs; a busy tab skips this cycle without queuing.
     await navigator.locks.request('mirror-desk:workflow', { ifAvailable: true }, async lock => {
-      if (!lock || disposed || !connected.value || busy.value || batchRunning.value || connecting.value || storageError.value || !configReady.value) return
+      if (!lock) { finish('skipped', '另一个标签页正在操作库存'); return }
+      if (disposed) return
+      const reason = stockSkipReason()
+      if (reason) { finish('skipped', reason); return }
       const ids = [...new Set(Object.values(settings.targets).map(Number).filter(id => Number.isSafeInteger(id) && id > 0))]
-      if (!ids.length) return
-      sortingStock = true
+      sortingStock.value = true
       busy.value = true
       stockController = new AbortController()
       const signal = stockController.signal
@@ -116,9 +155,20 @@ export function useDesk() {
         const client = new XianyuClient(settings)
         for (const id of ids) {
           signal.throwIfAborted()
-          await client.reorderCard(id, resource, signal)
+          const label = `${cards.value.find(card => card.id === id)?.name || '卡券'} #${id}`
+          stockProgress.value = `${run.cards.length + 1}/${ids.length} · ${label}`
+          const result = await client.reorderCard(id, resource, signal, checked => {
+            stockProgress.value = `${run.cards.length + 1}/${ids.length} · ${label} · 已查 ${checked} 个 CDK`
+          })
+          run.cards.push(result)
+          run.message = `已检查 ${run.cards.length}/${ids.length} 张卡券`
+          saveStockLog()
         }
+        const updated = run.cards.filter(card => card.outcome === 'updated').length
+        const limited = run.cards.filter(card => card.quotaKeys > 0).length
+        finish('success', `已检查 ${run.cards.length} 张，更新 ${updated} 张，${run.cards.length - updated} 张无需变更；${limited} 张含今日次数耗尽的 CDK`)
       } catch (error) {
+        finish(signal.aborted ? 'aborted' : 'error', signal.aborted ? '整理已中止，下轮重新读取库存' : `${stockProgress.value}：${error instanceof Error ? error.message : '请稍后重试'}`)
         if (!disposed && !signal.aborted) {
           notice.value = `卡券自动排序未完成：${error instanceof Error ? error.message : '请稍后重试'}`
           if (error instanceof XianyuUnavailableError) {
@@ -126,11 +176,20 @@ export function useDesk() {
             connectionError.value = error.message
           }
         }
-      } finally { busy.value = false; sortingStock = false; stockController = undefined }
+      } finally { busy.value = false; sortingStock.value = false; stockController = undefined; stockProgress.value = '' }
     }).catch(() => {
-      if (!disposed) notice.value = '卡券自动排序未完成：无法获取浏览器操作锁'
+      if (!disposed) finish('error', '无法获取浏览器操作锁')
     })
   }
+
+  async function runStockSort(source: 'auto' | 'manual') {
+    if (sortingStock.value) return
+    clearTimeout(stockTimer)
+    stockNextAt.value = null
+    try { await reorderStock(source) }
+    finally { scheduleStockSort() }
+  }
+  async function sortStockNow() { await runStockSort('manual') }
 
   function record(order: Order, text: string) {
     order.events.push({ at: new Date().toISOString(), text })
@@ -153,7 +212,7 @@ export function useDesk() {
   }
 
   function connect(username = '', password = ''): Promise<void> {
-    if (sortingStock) return Promise.resolve()
+    if (sortingStock.value) return Promise.resolve()
     if (connectionPending) return connectionPending
     const attempt = ++connectionAttempt
     connecting.value = true
@@ -437,6 +496,10 @@ export function useDesk() {
 
   onBeforeUnmount(() => { disposed = true; controller?.abort(); stockController?.abort(); clearTimeout(timer); clearTimeout(stockTimer) })
   const onStorage = (event: StorageEvent) => {
+    if (event.key === STOCK_LOG_KEY) {
+      if (!sortingStock.value) stockRuns.value = readStockRuns(settings.xianyuUrl)
+      return
+    }
     if (event.key?.startsWith('mirror-desk:')) {
       clearTimeout(timer)
       controller?.abort()
@@ -447,7 +510,14 @@ export function useDesk() {
     }
   }
   window.addEventListener('storage', onStorage)
-  onBeforeUnmount(() => { window.removeEventListener('storage', onStorage) })
+  const onVisible = () => {
+    if (document.visibilityState === 'visible' && stockNextAt.value && Date.now() >= stockNextAt.value && !sortingStock.value) void runStockSort('auto')
+  }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
+  onBeforeUnmount(() => {
+    window.removeEventListener('storage', onStorage)
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
+  })
 
   return {
     settings, orders, cards, plans, plan, kind, payment, active, target, selectedPlan, selectedCard,
@@ -455,5 +525,6 @@ export function useDesk() {
     configError, configReady, paymentRefreshVersion,
     busy, connecting, connected, connectionError, connectionLabel, plansLoading, progress, notice, storageError,
     refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder, resumeBatch, stopBatch,
+    sortingStock, stockRuns, stockNextAt, stockProgress, stockLogError, sortStockNow,
   }
 }

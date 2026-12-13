@@ -43,7 +43,7 @@ describe('闲鱼卡券写入与恢复', () => {
   it('仅重排现有库存，不新增卡密或修改录入凭据', async () => {
     const markers = { original: { orderId: 'old', rows: 5, kind: 'temporary' as const, at: order.createdAt } }
     const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'QUOTA\nLONG\nSHORT\nQUOTA', mirrorchyan_imports: markers }, false, { LONG: '2032-01-01T00:00:00+08:00' }, ['QUOTA'])
-    expect(await mock.client.reorderCard(7, order.snapshot)).toBe('updated')
+    expect(await mock.client.reorderCard(7, order.snapshot)).toMatchObject({ outcome: 'updated', keys: 3, downloadableKeys: 2, quotaKeys: 1, quotaRows: 2, restrictedKeys: 0, removedRows: 0 })
     expect(mock.card.data_content).toBe('SHORT\nLONG\nQUOTA\nQUOTA')
     expect(mock.card.mirrorchyan_imports).toEqual(markers)
     const write = mock.fetcher.mock.calls.find(([, init]) => init?.method === 'PUT')
@@ -53,7 +53,7 @@ describe('闲鱼卡券写入与恢复', () => {
   it('库存顺序未变或为空时不发送 PUT', async () => {
     for (const content of ['', 'A\nB\nB']) {
       const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: content })
-      expect(await mock.client.reorderCard(7, order.snapshot)).toBe('unchanged')
+      expect(await mock.client.reorderCard(7, order.snapshot)).toMatchObject({ outcome: 'unchanged', keys: content ? 2 : 0, quotaKeys: 0 })
       expect(mock.fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
     }
   })
