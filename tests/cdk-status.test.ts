@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { queryCdk } from '../src/lib/mirror'
+import { queryCdk } from '../scheduler/stock'
 
 const cdk = 'test-cdk-abcdefgh12345678'
 const snapshot = { rid: 'Test', os: 'win', arch: 'x64', channel: 'stable' }
@@ -21,7 +21,7 @@ describe('官方 CDK 可用状态', () => {
     expect(String(fetcher.mock.calls[0][0])).toContain(`billing/order/query?cdk=${cdk}`)
     expect(fetcher.mock.calls[0][1]?.cache).toBe('no-store')
     const url = new URL(String(fetcher.mock.calls[1][0]), 'https://desk.example')
-    expect(url.pathname).toBe('/bridge/mirror/api/resources/Test/latest')
+    expect(url.pathname).toBe('/api/resources/Test/latest')
     expect(Object.fromEntries(url.searchParams)).toEqual({ cdk, os: 'win', arch: 'x64', channel: 'stable', user_agent: 'mirrorchyan-xianyu-cdk' })
     expect(fetcher).toHaveBeenCalledTimes(2)
   })

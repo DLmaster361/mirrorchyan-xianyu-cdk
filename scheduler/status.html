@@ -7,16 +7,38 @@
 body{color:#36324e;background:#f7f6fc;font:15px/1.7 system-ui,sans-serif;margin:4vh auto;padding:0 16px;max-width:760px}
 h1{font-size:24px}a{float:right;color:#6745c5;font-size:15px}details{background:white;border:1px solid #e7e3f4;border-radius:14px;margin:12px 0;padding:16px}
 summary{cursor:pointer;font-weight:600}p{margin:6px 0}small{color:#685a90}.error{color:#b33636}
+#hours{display:grid;grid-template-columns:repeat(auto-fit,minmax(82px,1fr));gap:6px;margin:12px 0}
+#hours span{border-radius:8px;background:#f2eff9;text-align:center;padding:6px;font-size:13px}
+#hours .peak{color:#fff;background:#6750bf}#hours .now{outline:2px solid #957bea}
 </style>
 <h1><a href="/">刷新状态</a>卡券整理</h1>
-<p id="info">正在读取容器状态…</p><main></main>
+<p id="info">正在读取容器状态…</p>
+<p id="watch"></p><small id="probe"></small><p id="warning" class="error"></p>
+<details><summary id="plan">今日排班</summary><div id="hours"></div></details>
+<main></main>
 <script type="module">
 const time = t => new Date(t).toLocaleString('zh-CN', { timeZone:'Asia/Shanghai',hour12:false })
 const info = document.querySelector('#info')
 const labels = {running:'整理中',success:'已完成',error:'未全部完成',aborted:'中断'}
 try {
-  const {interval,nextAt,runs} = await (await fetch('/v1/status')).json()
+  const {interval,nextAt,runs,plan,watching,nextProbe,lastScan,scanError,lastProbe,retryPlan} = await (await fetch('/v1/status')).json()
   info.textContent = '每 ' + interval + ' 分钟 · 下次 ' + time(nextAt) + '（北京时间）'
+  document.querySelector('#watch').textContent = '库存扫描 ' + (lastScan ? time(lastScan) : '等待首次扫描') +
+    ' · 跟踪 ' + watching + ' 个临时 CDK' + (nextProbe ? ' · 下次复查 ' + time(nextProbe) : '')
+  if (lastProbe) document.querySelector('#probe').textContent = '上次单独复查 ' + time(lastProbe.at) +
+    ' · 已查 ' + lastProbe.checked + ' · 触发整理 ' + lastProbe.alerts + ' · 查询失败 ' + lastProbe.failures
+  document.querySelector('#warning').textContent = [scanError, retryPlan ? '排班更新失败，将于 ' + time(retryPlan) + ' 重试' : '',
+    lastScan && Date.now() - lastScan > 60000 ? '库存扫描超过一分钟未完成' : ''].filter(Boolean).join(' · ')
+  if (plan) {
+    document.querySelector('#plan').textContent = '排班 ' + time(plan.end).split(' ')[0] + ' · 前 14 天已发货 ' + plan.orders + ' 单'
+    plan.minutes.forEach((minutes,h) => {
+      const cell = document.createElement('span')
+      cell.textContent = String(h).padStart(2,'0') + ' 时 · ' + minutes + ' 分'
+      if (minutes === 1) cell.classList.add('peak')
+      if (h === new Date(Date.now() + 28800000).getUTCHours()) cell.classList.add('now')
+      document.querySelector('#hours').append(cell)
+    })
+  }
   for (const run of runs) {
     const box = document.createElement('details')
     box.open = run === runs[0]
@@ -26,7 +48,7 @@ try {
       box.append(node)
     }
     if(run.status === 'error') box.className = 'error'
-    add('summary', time(run.startedAt) + ' · ' + labels[run.status])
+    add('summary', time(run.startedAt) + ' · ' + (run.trigger || '旧版定时') + ' · ' + labels[run.status])
     add('p',run.message)
     for (const c of run.cards) {
       add('p','#' + c.id + (c.outcome === 'updated' ? ' 已更新' : ' 无变化') + ' · 可下载 ' + c.downloadableKeys + '/' + c.keys +

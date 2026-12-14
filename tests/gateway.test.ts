@@ -45,20 +45,14 @@ describe('受限官方接口网关', () => {
     expect(String(fetcher.mock.calls[0][0])).toBe('https://mirrorchyan.com/api/billing/order/query?custom_order_id=abc')
     expect(fetcher.mock.calls[0][1]?.headers).toEqual({ Accept: 'application/json' })
   })
-  it('CDK 状态查询仅转发卡密参数，保留禁止缓存', async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ec: 200, code: 0, data: {} }))
-    const response = await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/billing/order/query?cdk=test-key&eo_token=secret&url=https://evil.example'), fetcher)
-    expect(String(fetcher.mock.calls[0][0])).toBe('https://mirrorchyan.com/api/billing/order/query?cdk=test-key')
-    expect(response.headers.get('Cache-Control')).toBe('no-store')
-  })
-  it('更新查询传递 CDK 与平台，保留官方次数耗尽错误且不下载', async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 7003, msg: 'quota exhausted' }, { status: 403 }))
-    const response = await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/resources/Test/latest?cdk=test-key&os=win&arch=x64&channel=stable&user_agent=spoof&eo_token=private'), fetcher)
+  it('网页只查询付款订单和预检资源，不转发库存 CDK', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 0 }))
+    const response = await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/billing/order/query?cdk=test-key'), fetcher)
+    expect(response.status).toBe(400)
+    expect(fetcher).not.toHaveBeenCalled()
+    await handleGateway(new Request('https://desk.example.com/bridge/mirror/api/resources/Test/latest?cdk=test-key&os=win&arch=x64&channel=stable&user_agent=spoof&eo_token=private'), fetcher)
     const url = new URL(String(fetcher.mock.calls[0][0]))
-    expect(Object.fromEntries(url.searchParams)).toEqual({ cdk: 'test-key', os: 'win', arch: 'x64', channel: 'stable', user_agent: 'mirrorchyan-xianyu-cdk' })
-    expect(response.status).toBe(403)
-    expect((await response.json()).code).toBe(7003)
-    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(Object.fromEntries(url.searchParams)).toEqual({ os: 'win', arch: 'x64', channel: 'stable', user_agent: 'mirrorchyan-xianyu-cdk' })
   })
   it('拒绝 1–5 MiB 之外的首次下载长度', async () => {
     const fetcher = vi.fn<typeof fetch>()

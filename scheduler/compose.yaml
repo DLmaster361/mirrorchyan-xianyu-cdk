@@ -21,7 +21,7 @@ services:
         max-size: "2m"
         max-file: "3"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9001/v1/status').then(async r=>{const s=await r.json();if(!r.ok||s.nextAt<Date.now()-60000)process.exit(1)})"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9001/v1/status').then(async r=>{const s=await r.json();if(!r.ok||!s.lastScan||s.lastScan<Date.now()-330000)process.exit(1)})"]
       interval: 60s
       start_period: 10s
       timeout: 5s

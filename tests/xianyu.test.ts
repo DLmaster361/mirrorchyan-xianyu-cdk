@@ -1,3 +1,4 @@
+import { StockClient } from '../scheduler/stock'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { XianyuClient, XianyuUnavailableError } from '../src/lib/xianyu'
 import { cdkFingerprint } from '../src/lib/stock'
@@ -33,7 +34,7 @@ function setup(card: Card, failAfterWrite = false, expiry: Record<string, string
   })
   vi.stubGlobal('fetch', fetcher)
   const settings = { ...defaultSettings(), xianyuUrl: 'https://xianyu.example.com', accessToken: 'jwt' }
-  return { client: new XianyuClient(settings), fetcher, get card() { return current } }
+  return { client: new StockClient(settings), fetcher, get card() { return current } }
 }
 
 beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi.fn() }) })
@@ -116,30 +117,13 @@ describe('闲鱼卡券写入与恢复', () => {
     expect(await mock.client.importCdk(order)).toBe('existing')
     expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
   })
-  it('查询现有卡密，清理失效行并排序，保留剩余重复行和录入凭据', async () => {
-    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'LONG\nEXPIRED\nSHORT\nMISSING\nLONG' }, false, {
-      LONG: '2032-01-01T00:00:00+08:00', EXPIRED: '2020-01-01T00:00:00+08:00', MISSING: null,
-    })
+  it('补货只在原始内容后追加，包含过期、耗尽及乱序行也不查询 Mirror 酱', async () => {
+    const content = 'LONG\nEXPIRED\nQUOTA\nSHORT\nLONG'
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: content })
     expect(await mock.client.importCdk(order)).toBe('inserted')
-    expect(mock.card.data_content).toBe(['SHORT', ...Array(5).fill(order.cdk), 'LONG', 'LONG'].join('\n'))
+    expect(mock.card.data_content).toBe([content, ...Array(5).fill(order.cdk)].join('\n'))
     expect(mock.card.mirrorchyan_imports?.[await cdkFingerprint(order.cdk!)]?.rows).toBe(5)
-    expect(mock.fetcher.mock.calls.filter(([input]) => String(input).includes('/billing/order/query?'))).toHaveLength(5)
-  })
-  it('新卡已到期时保持所有原库存，不清理或写入', async () => {
-    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'A\nB' }, false, { [order.cdk!]: '2020-01-01T00:00:00+08:00' })
-    await expect(mock.client.importCdk(order)).rejects.toThrow('新 CDK 不可用')
-    expect(mock.card.data_content).toBe('A\nB')
-    expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
-  })
-  it('先按下载可用性分组再按有效期排序，次数耗尽的重复行全部保留在末尾', async () => {
-    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'QUOTA\nLONG\nQUOTA' }, false, {
-      QUOTA: '2029-01-01T00:00:00+08:00', LONG: '2032-01-01T00:00:00+08:00',
-    }, ['QUOTA'])
-    await mock.client.importCdk(order)
-    expect(mock.card.data_content).toBe([...Array(5).fill(order.cdk), 'LONG', 'QUOTA', 'QUOTA'].join('\n'))
-    const updates = mock.fetcher.mock.calls.filter(([input]) => String(input).includes('/latest?'))
-    expect(updates).toHaveLength(3)
-    expect(mock.fetcher.mock.calls.some(([input]) => String(input).includes('/download/'))).toBe(false)
+    expect(mock.fetcher.mock.calls.every(([input]) => String(input).startsWith(order.snapshot.xianyuUrl + '/api/v1/cards/'))).toBe(true)
   })
   it('已经消耗的 CDK 仍通过持久凭据阻止重新补入', async () => {
     const fingerprint = await cdkFingerprint(order.cdk!)
@@ -163,12 +147,12 @@ describe('闲鱼卡券写入与恢复', () => {
     await expect(mock.client.importCdk(order)).rejects.toThrow('发生变化')
     expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
   })
-  it('状态查询网络失败不会按闲鱼不可用跳过，也不写入库存', async () => {
+  it('写前复查断网不写入库存', async () => {
     const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'A\nB' })
     mock.fetcher.mockResolvedValueOnce(Response.json(mock.card)).mockRejectedValueOnce(new TypeError('network unavailable'))
     const error = await mock.client.importCdk(order).catch(error => error)
     expect(error).toBeInstanceOf(Error)
-    expect(error).not.toBeInstanceOf(XianyuUnavailableError)
+    expect(error).toBeInstanceOf(XianyuUnavailableError)
     expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
     expect(mock.card.data_content).toBe('A\nB')
   })

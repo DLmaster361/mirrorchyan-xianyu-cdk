@@ -183,8 +183,9 @@ export async function handleGateway(request: Request, fetcher: Fetcher = fetch):
     if (!url.pathname.startsWith('/bridge/mirror/') || !allowedMirrorPath(path)) return jsonFailure('未开放的接口', 404)
     if (request.method !== 'GET') return jsonFailure('仅支持 GET', 405)
     const params = new URLSearchParams()
+    if (path.endsWith('/query') && !url.searchParams.get('custom_order_id')) return jsonFailure('缺少订单号', 400)
     const allowed = path.endsWith('/create') ? ['plan_id', 'source']
-      : path.endsWith('/query') ? (url.searchParams.has('custom_order_id') ? ['custom_order_id'] : ['cdk']) : ['os', 'arch', 'channel', 'cdk']
+      : path.endsWith('/query') ? ['custom_order_id'] : ['os', 'arch', 'channel']
     url.searchParams.forEach((value, key) => { if (allowed.includes(key)) params.set(key, value) })
     if (path.endsWith('/create')) params.set('source', PLATFORM_ID)
     if (path.startsWith('/api/resources/')) params.set('user_agent', PLATFORM_ID)

@@ -5,11 +5,10 @@ import { BATCH_KEY, defaultSettings, ORDERS_KEY, SETTINGS_KEY } from '../src/lib
 import { MIB } from '../src/types'
 import { XianyuUnavailableError } from '../src/lib/xianyu'
 import { findCdkOrders } from '../src/lib/cdks'
-import { STOCK_LOG_KEY } from '../src/lib/stock-report'
 
 const mocks = vi.hoisted(() => ({
   createPayment: vi.fn(), loadPlan: vi.fn(), loadPlans: vi.fn(), preflightResource: vi.fn(), queryPayment: vi.fn(), redeem: vi.fn(),
-  cards: vi.fn(), card: vi.fn(), importCdk: vi.fn(), reorderCard: vi.fn(), login: vi.fn(),
+  cards: vi.fn(), card: vi.fn(), importCdk: vi.fn(), login: vi.fn(),
   trackOrder: vi.fn(),
 }))
 vi.mock('../src/lib/mirror', () => mocks)
@@ -18,7 +17,6 @@ vi.mock('../src/lib/xianyu', async importOriginal => ({ ...(await importOriginal
   cards = mocks.cards
   card = mocks.card
   importCdk = mocks.importCdk
-  reorderCard = mocks.reorderCard
   login = mocks.login
 } }))
 
@@ -62,7 +60,6 @@ beforeEach(() => {
   mocks.queryPayment.mockResolvedValue({ cdk: 'abcdefghijklmnopqrstuvwx', expiresAt: '2027-01-07T00:00:00Z' })
   mocks.redeem.mockResolvedValue(2 * MIB)
   mocks.importCdk.mockResolvedValue('inserted')
-  mocks.reorderCard.mockImplementation(async (id: number) => ({ id, name: '库存', outcome: 'unchanged', keys: 0, downloadableKeys: 0, quotaKeys: 0, quotaRows: 0, restrictedKeys: 0, removedRows: 0 }))
 })
 afterEach(() => { unmount?.(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
@@ -377,199 +374,12 @@ describe('指定次数循环补货', () => {
   })
 })
 
-describe('手动重排现有卡券', () => {
-
-  it('记录手动整理时间和每张卡券的限额统计，并在刷新后恢复', async () => {
-    mocks.reorderCard.mockResolvedValueOnce({ id: 7, name: '库存', outcome: 'updated', keys: 3, downloadableKeys: 2, quotaKeys: 1, quotaRows: 5, restrictedKeys: 0, removedRows: 0 })
-    const desk = await readyDesk()
-    await desk.sortStockNow()
-    const run = desk.stockRuns.value[0]
-    expect(run.status).toBe('success')
-    expect(run.source).toBe('manual')
-    expect(run.finishedAt).toBeTruthy()
-    expect(run.cards[0]).toMatchObject({ quotaKeys: 1, quotaRows: 5 })
-    expect(run.message).toContain('1 张含今日次数耗尽')
-    expect(JSON.parse(stored.get(STOCK_LOG_KEY)!)[0].id).toBe(run.id)
-    unmount?.()
-    const restored = mountDesk()
-    expect(restored.stockRuns.value[0]).toEqual(run)
-  })
-
-  it('连接和手动整理后均不启动浏览器定时任务', async () => {
-    const desk = await readyDesk()
-    await vi.advanceTimersByTimeAsync(3600_000)
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-    await desk.sortStockNow()
-    await vi.advanceTimersByTimeAsync(3600_000)
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
-    expect(desk.stockRuns.value).toHaveLength(1)
-  })
-
-  it('补货与锁占用时留下明确跳过记录，而不是冒充完成', async () => {
-    mocks.queryPayment.mockResolvedValue(null)
-    const desk = await readyDesk()
-    await desk.startOrder()
-    await desk.sortStockNow()
-    expect(desk.stockRuns.value[0]).toMatchObject({ status: 'skipped', message: '补货任务运行中', cards: [] })
-    desk.stopBatch()
-    vi.stubGlobal('navigator', { locks: { request: async (_name: string, _opts: unknown, callback: (lock: null) => Promise<void>) => callback(null) } })
-    await desk.sortStockNow()
-    expect(desk.stockRuns.value[0]).toMatchObject({ status: 'skipped', message: '另一个标签页正在操作库存', cards: [] })
-  })
-
-  it('运行时显示逐卡券进度，失败不计作已完成并保留错误', async () => {
-    mocks.reorderCard.mockImplementationOnce(async (_id, _resource, _signal, onProgress) => {
-      onProgress(2)
-      throw new Error('状态查询失败')
-    })
-    const desk = await readyDesk()
-    await desk.sortStockNow()
-    expect(desk.stockRuns.value[0].status).toBe('error')
-    expect(desk.stockRuns.value[0].message).toContain('已查 2 个 CDK')
-    expect(desk.stockRuns.value[0].message).toContain('状态查询失败')
-    expect(desk.stockRuns.value[0].cards).toEqual([])
-  })
-
-  it('其他页同步整理记录不会触发订单存储冲突', async () => {
-    const desk = await readyDesk()
-    const handler = vi.mocked(window.addEventListener).mock.calls.find(([name]) => name === 'storage')![1] as unknown as (event: { key: string }) => void
-    await desk.sortStockNow()
-    handler({ key: STOCK_LOG_KEY })
-    expect(desk.storageError.value).toBe('')
-    expect(desk.stockRuns.value).toHaveLength(1)
-  })
-
-  it('已连接时手动整理绑定目标，同一 ID 只处理一次且不新增 CDK', async () => {
-    const desk = await readyDesk()
-    desk.settings.targets = { 'monthly:temporary': '7', 'monthly:exclusive': '7', 'quarterly:temporary': '8', 'annual:temporary': '' }
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard.mock.calls.map(([id]) => id)).toEqual([7, 8])
-    expect(mocks.reorderCard.mock.calls[0][1]).toEqual({ rid: 'Example', os: '', arch: '', channel: 'stable' })
-    await desk.sortStockNow()
-    expect(mocks.reorderCard.mock.calls.map(([id]) => id)).toEqual([7, 8, 7, 8])
-    expect(mocks.createPayment).not.toHaveBeenCalled()
-    expect(mocks.importCdk).not.toHaveBeenCalled()
-    expect(mocks.redeem).not.toHaveBeenCalled()
-    expect(desk.orders.value).toEqual([])
-  })
-
-  it('未连接、连接失败或未绑定卡券时不排序', async () => {
-    mocks.cards.mockRejectedValueOnce(new XianyuUnavailableError('连接失败'))
-    const desk = mountDesk()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-    await desk.connect()
-    desk.settings.targets = {}
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-    desk.settings.targets = { 'monthly:temporary': '7' }
-    desk.disconnect()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-  })
-
-  it('补货运行中跳过手动重排，结束后可整理', async () => {
-    mocks.queryPayment.mockResolvedValue(null)
-    const desk = await readyDesk()
-    await desk.startOrder()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-    desk.stopBatch()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
-  })
-
-  it('其他标签页持有操作锁时跳过，不排队写库存', async () => {
-    const desk = await readyDesk()
-    vi.stubGlobal('navigator', { locks: { request: async (_name: string, options: { ifAvailable: boolean }, callback: (lock: null) => Promise<void>) => {
-      expect(options.ifAvailable).toBe(true)
-      return callback(null)
-    } } })
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-  })
-  it('资源配置无效时跳过，修正后再次手动正常整理', async () => {
-    const desk = await readyDesk()
-    desk.settings.rid = ''
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).not.toHaveBeenCalled()
-    desk.settings.rid = 'UpdatedResource'
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
-    expect(mocks.reorderCard.mock.calls[0][1].rid).toBe('UpdatedResource')
-  })
-
-  it('查询失败显示错误，再次手动重试，不改变订单或连接状态', async () => {
-    mocks.reorderCard.mockRejectedValueOnce(new Error('下载状态查询失败'))
-    const desk = await readyDesk()
-    await desk.sortStockNow()
-    expect(desk.notice.value).toContain('整理未完成')
-    expect(desk.connected.value).toBe(true)
-    expect(desk.busy.value).toBe(false)
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(2)
-    expect(desk.batch.value).toBeNull()
-  })
-
-  it('闲鱼服务失效时更新连接状态，重连后恢复', async () => {
-    mocks.reorderCard.mockRejectedValueOnce(new XianyuUnavailableError('登录已失效'))
-    const desk = await readyDesk()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
-    expect(desk.connected.value).toBe(false)
-    expect(desk.connectionError.value).toContain('登录已失效')
-    await desk.connect()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(2)
-  })
-
-  it('重排未结束时不重入且阻止下单，结束后可再次整理', async () => {
-    let finish!: () => void
-    mocks.reorderCard.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
-    const desk = await readyDesk()
-    const pending = desk.sortStockNow()
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
-    expect(desk.workflowLocked.value).toBe(true)
-    await desk.startOrder()
-    expect(mocks.createPayment).not.toHaveBeenCalled()
-    finish()
-    await pending
-    expect(desk.busy.value).toBe(false)
-    await desk.sortStockNow()
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(2)
-  })
-
-  it('页面卸载中止请求，不再处理后续卡券', async () => {
-    let pendingSignal!: AbortSignal
-    mocks.reorderCard.mockImplementationOnce((_id, _resource, signal: AbortSignal) => new Promise((_resolve, reject) => {
-      pendingSignal = signal
-      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-    }))
-    const desk = await readyDesk()
-    desk.settings.targets['annual:temporary'] = '8'
-    const pending = desk.sortStockNow()
-    unmount?.()
-    await pending
-    expect(pendingSignal.aborted).toBe(true)
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
-  })
-
-  it('修改系统地址中止旧系统上的重排', async () => {
-    let pendingSignal!: AbortSignal
-    mocks.reorderCard.mockImplementationOnce((_id, _resource, signal: AbortSignal) => new Promise((_resolve, reject) => {
-      pendingSignal = signal
-      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-    }))
-    const desk = await readyDesk()
-    const pending = desk.sortStockNow()
-    desk.settings.xianyuUrl = 'https://new.example.com'
-    await pending
-    expect(pendingSignal.aborted).toBe(true)
-    expect(desk.connected.value).toBe(false)
-    expect(mocks.reorderCard).toHaveBeenCalledTimes(1)
-  })
+it('网页连接闲鱼后只负责补货，没有整理任务和按钮入口', async () => {
+  const desk = await readyDesk()
+  await vi.advanceTimersByTimeAsync(3600_000)
+  expect(desk).not.toHaveProperty('sortStockNow')
+  expect(mocks.card).not.toHaveBeenCalled()
+  expect(mocks.importCdk).not.toHaveBeenCalled()
 })
 
 describe('闲鱼可选与本地 CDK 查询', () => {

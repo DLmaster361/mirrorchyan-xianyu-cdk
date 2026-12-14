@@ -7,7 +7,6 @@ import { XianyuClient, XianyuUnavailableError } from '../lib/xianyu'
 import { isComplete } from '../lib/cdks'
 import { configurationError } from '../lib/configuration'
 import { trackOrder } from '../lib/telemetry'
-import { persistStockRuns, readStockRuns, STOCK_LOG_KEY, type StockRun } from '../lib/stock-report'
 
 export function useDesk() {
   const notice = ref('')
@@ -62,12 +61,6 @@ export function useDesk() {
   let disposed = false
   let connectionAttempt = 0
   let connectionPending: Promise<void> | undefined
-  let stockController: AbortController | undefined
-  const sortingStock = ref(false)
-  const stockRuns = ref<StockRun[]>(readStockRuns(settings.xianyuUrl, true))
-  const stockProgress = ref('')
-  const stockLogError = ref('')
-
   function save() {
     if (storageError.value) throw new Error(storageError.value)
     try { persistSettings(settings); persistOrders(orders.value); persistBatch(batch.value) }
@@ -76,96 +69,11 @@ export function useDesk() {
 
   watch(settings, () => { if (!storageError.value) { try { save() } catch {} } }, { deep: true })
   watch(() => settings.xianyuUrl, () => {
-    stockController?.abort()
     connectionAttempt++
     connected.value = false
     cards.value = []
     connectionError.value = ''
-    stockRuns.value = readStockRuns(settings.xianyuUrl)
   }, { flush: 'sync' })
-  watch(() => [settings.rid, settings.os, settings.arch, settings.channel, JSON.stringify(settings.targets)], () => {
-    stockController?.abort()
-  }, { flush: 'sync' })
-
-  watch(connected, value => {
-    if (!value) stockController?.abort()
-  }, { flush: 'sync' })
-
-  function saveStockLog() {
-    try { persistStockRuns(stockRuns.value); stockLogError.value = '' }
-    catch { stockLogError.value = '整理记录未能保存，刷新后可能丢失' }
-  }
-
-  function stockSkipReason(): string {
-    if (!connected.value) return '闲鱼未连接'
-    if (connecting.value) return '正在连接闲鱼'
-    if (sortingStock.value) return '上一轮整理仍在执行'
-    if (batchRunning.value) return '补货任务运行中'
-    if (busy.value) return '其他操作正在执行'
-    if (storageError.value) return '本地数据状态异常，请刷新页面'
-    if (!configReady.value) return configError.value
-    if (!navigator.locks) return '浏览器不支持操作锁'
-    if (active.value && ['waiting', 'paid', 'redeeming', 'importing'].includes(active.value.phase)) return '当前订单尚未完成，请先处理或暂停'
-    if (!Object.values(settings.targets).some(value => Number.isSafeInteger(Number(value)) && Number(value) > 0)) return '未绑定录入目标卡券'
-    return ''
-  }
-
-  async function sortStockNow() {
-    if (disposed || sortingStock.value) return
-    const run = reactive<StockRun>({ id: crypto.randomUUID(), scope: settings.xianyuUrl, source: 'manual',
-      startedAt: new Date().toISOString(), status: 'running', message: '等待操作锁', cards: [] })
-    stockRuns.value = [run, ...stockRuns.value].slice(0, 20)
-    const finish = (status: StockRun['status'], message: string) => {
-      run.status = status; run.message = message; run.finishedAt = new Date().toISOString()
-      // Address changes must not write the old system's run into the new scope.
-      if (run.scope === settings.xianyuUrl) saveStockLog()
-    }
-    const reason = stockSkipReason()
-    if (reason) { finish('skipped', reason); return }
-    saveStockLog()
-    // Share the order lock across tabs; a busy tab skips this cycle without queuing.
-    await navigator.locks.request('mirror-desk:workflow', { ifAvailable: true }, async lock => {
-      if (!lock) { finish('skipped', '另一个标签页正在操作库存'); return }
-      if (disposed) return
-      const reason = stockSkipReason()
-      if (reason) { finish('skipped', reason); return }
-      const ids = [...new Set(Object.values(settings.targets).map(Number).filter(id => Number.isSafeInteger(id) && id > 0))]
-      sortingStock.value = true
-      busy.value = true
-      stockController = new AbortController()
-      const signal = stockController.signal
-      const resource = { rid: settings.rid.trim(), os: settings.os.trim(), arch: settings.arch.trim(), channel: settings.channel }
-      try {
-        const client = new XianyuClient(settings)
-        for (const id of ids) {
-          signal.throwIfAborted()
-          const label = `${cards.value.find(card => card.id === id)?.name || '卡券'} #${id}`
-          stockProgress.value = `${run.cards.length + 1}/${ids.length} · ${label}`
-          const result = await client.reorderCard(id, resource, signal, checked => {
-            stockProgress.value = `${run.cards.length + 1}/${ids.length} · ${label} · 已查 ${checked} 个 CDK`
-          })
-          run.cards.push(result)
-          run.message = `已检查 ${run.cards.length}/${ids.length} 张卡券`
-          saveStockLog()
-        }
-        const updated = run.cards.filter(card => card.outcome === 'updated').length
-        const limited = run.cards.filter(card => card.quotaKeys > 0).length
-        finish('success', `已检查 ${run.cards.length} 张，更新 ${updated} 张，${run.cards.length - updated} 张无需变更；${limited} 张含今日次数耗尽的 CDK`)
-      } catch (error) {
-        finish(signal.aborted ? 'aborted' : 'error', signal.aborted ? '整理已中止，请重新读取库存' : `${stockProgress.value}：${error instanceof Error ? error.message : '请稍后重试'}`)
-        if (!disposed && !signal.aborted) {
-          notice.value = `卡券整理未完成：${error instanceof Error ? error.message : '请稍后重试'}`
-          if (error instanceof XianyuUnavailableError) {
-            connected.value = false
-            connectionError.value = error.message
-          }
-        }
-      } finally { busy.value = false; sortingStock.value = false; stockController = undefined; stockProgress.value = '' }
-    }).catch(() => {
-      if (!disposed) finish('error', '无法获取浏览器操作锁')
-    })
-  }
-
   function record(order: Order, text: string) {
     order.events.push({ at: new Date().toISOString(), text })
     save()
@@ -187,7 +95,6 @@ export function useDesk() {
   }
 
   function connect(username = '', password = ''): Promise<void> {
-    if (sortingStock.value) return Promise.resolve()
     if (connectionPending) return connectionPending
     const attempt = ++connectionAttempt
     connecting.value = true
@@ -397,7 +304,7 @@ export function useDesk() {
           try {
             const result = await new XianyuClient(settings).importCdk(order, signal)
             order.importedAt = new Date().toISOString()
-            record(order, result === 'existing' ? '已核对现有录入凭据，未重复写入' : `录入完成：${order.snapshot.kind === 'temporary' ? '5 行' : '1 行'}，优先可下载，再按剩余有效时间排序`)
+            record(order, result === 'existing' ? '已核对现有录入凭据，未重复写入' : `录入完成：${order.snapshot.kind === 'temporary' ? '5 行' : '1 行'}，已追加到末尾`)
           } catch (error) {
             if (!(error instanceof XianyuUnavailableError) || signal.aborted) throw error
             skipImport = true
@@ -469,16 +376,11 @@ export function useDesk() {
     if (order.phase === 'waiting') { pollingStarted = Date.now(); schedulePoll() }
   }
 
-  onBeforeUnmount(() => { disposed = true; controller?.abort(); stockController?.abort(); clearTimeout(timer) })
+  onBeforeUnmount(() => { disposed = true; controller?.abort(); clearTimeout(timer) })
   const onStorage = (event: StorageEvent) => {
-    if (event.key === STOCK_LOG_KEY) {
-      if (!sortingStock.value) stockRuns.value = readStockRuns(settings.xianyuUrl)
-      return
-    }
     if (event.key?.startsWith('mirror-desk:')) {
       clearTimeout(timer)
       controller?.abort()
-      stockController?.abort()
       if (batchRunning.value) batch.value!.status = 'paused'
       notice.value = '其他标签页更新了本地数据。请刷新当前页面后继续，避免使用旧订单状态'
       storageError.value = notice.value
@@ -493,6 +395,5 @@ export function useDesk() {
     configError, configReady, paymentRefreshVersion,
     busy, connecting, connected, connectionError, connectionLabel, plansLoading, progress, notice, storageError,
     refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder, resumeBatch, stopBatch,
-    sortingStock, stockRuns, stockProgress, stockLogError, sortStockNow,
   }
 }

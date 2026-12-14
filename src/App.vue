@@ -11,7 +11,6 @@ import type { DeskTab } from './composables/useDeskNavigation'
 import PaymentCode from './components/PaymentCode.vue'
 import { formatPaymentAmount } from './lib/payment'
 import CdkList from './components/CdkList.vue'
-import StockActivity from './components/StockActivity.vue'
 import { CDK_STATUS_LABELS, cdkStatus, isComplete } from './lib/cdks'
 import { useDesk } from './composables/useDesk'
 import { KIND_LABELS, MIB, PHASE_LABELS, PLAN_LABELS } from './types'
@@ -23,7 +22,6 @@ const {
   busy, connecting, connected, connectionError, connectionLabel, plansLoading, progress, notice, storageError,
   repeatCount, batch, batchCompleted, batchRunning, batchPending, workflowLocked, localOnly,
   configError, configReady, paymentRefreshVersion,
-  stockRuns, sortingStock, stockProgress, stockLogError,
 } = desk
 const { tab, navigate } = useDeskNavigation(configReady)
 const tabLabels: Record<DeskTab, string> = { purchase: '快速下单', history: '本地订单', cdks: 'CDK 列表', settings: '连接与配置' }
@@ -104,7 +102,6 @@ onMounted(() => { void desk.refreshPlans() })
         <div v-if="storageError" class="alert error" role="alert"><ShieldCheck :size="19" /><span>{{ storageError }}。为保护现有记录，已停止创建与处理订单。</span></div>
         <div v-if="notice" class="alert" role="status"><CircleHelp :size="18" /><span>{{ notice }}</span><button class="icon-button" aria-label="关闭提示" @click="notice = ''"><X :size="17" /></button></div>
 
-        <StockActivity v-if="settings.xianyuUrl || stockRuns.length" :runs="stockRuns" :connected="connected" :running="sortingStock" :busy="workflowLocked || connecting" :xianyu-url="settings.xianyuUrl" :progress="stockProgress" :log-error="stockLogError" @sort="desk.sortStockNow()" />
 
         <div v-if="tab !== 'settings'" class="stats-grid"><div class="stat-card"><span class="stat-icon purple"><CheckCheck :size="21" /></span><div><span>已完成订单</span><strong>{{ completeCount }}<small>笔</small></strong></div><span class="stat-caption">本地累计</span></div><div class="stat-card"><span class="stat-icon blue"><Ticket :size="21" /></span><div><span>已录入卡券</span><strong>{{ importedRows }}<small>行</small></strong></div></div><div class="stat-card"><span class="stat-icon green"><Link2 :size="21" /></span><div><span>闲鱼系统</span><strong class="connection-text">{{ connectionLabel }}</strong></div></div></div>
 
