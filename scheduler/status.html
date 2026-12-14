@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>卡券整理 · Mirror Desk</title>
+<style>
+body{color:#36324e;background:#f7f6fc;font:15px/1.7 system-ui,sans-serif;margin:4vh auto;padding:0 16px;max-width:760px}
+h1{font-size:24px}a{float:right;color:#6745c5;font-size:15px}details{background:white;border:1px solid #e7e3f4;border-radius:14px;margin:12px 0;padding:16px}
+summary{cursor:pointer;font-weight:600}p{margin:6px 0}small{color:#685a90}.error{color:#b33636}
+</style>
+<h1><a href="/">刷新状态</a>卡券整理</h1>
+<p id="info">正在读取容器状态…</p><main></main>
+<script type="module">
+const time = t => new Date(t).toLocaleString('zh-CN', { timeZone:'Asia/Shanghai',hour12:false })
+const info = document.querySelector('#info')
+const labels = {running:'整理中',success:'已完成',error:'未全部完成',aborted:'中断'}
+try {
+  const {interval,nextAt,runs} = await (await fetch('/v1/status')).json()
+  info.textContent = '每 ' + interval + ' 分钟 · 下次 ' + time(nextAt) + '（北京时间）'
+  for (const run of runs) {
+    const box = document.createElement('details')
+    box.open = run === runs[0]
+    const add = (tag, text) => {
+      const node = document.createElement(tag)
+      node.textContent = text
+      box.append(node)
+    }
+    if(run.status === 'error') box.className = 'error'
+    add('summary', time(run.startedAt) + ' · ' + labels[run.status])
+    add('p',run.message)
+    for (const c of run.cards) {
+      add('p','#' + c.id + (c.outcome === 'updated' ? ' 已更新' : ' 无变化') + ' · 可下载 ' + c.downloadableKeys + '/' + c.keys +
+        ' · 耗尽 ' + c.quotaKeys + ' 个（' + c.quotaRows + ' 行） · 其他限制 ' + c.restrictedKeys + ' · 清理 ' + c.removedRows + ' 行')
+    }
+    if(run.finishedAt) add('small','结束于 ' + time(run.finishedAt))
+    document.querySelector('main').append(box)
+  }
+} catch { info.textContent = '无法读取整理状态，请检查容器' }
+</script>
+</html>

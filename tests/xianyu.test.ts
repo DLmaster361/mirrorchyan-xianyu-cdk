@@ -40,6 +40,20 @@ beforeEach(() => { vi.stubGlobal('localStorage', { setItem: vi.fn(), getItem: vi
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('闲鱼卡券写入与恢复', () => {
+  it('容器启动时以独立刷新令牌建立会话，轮换后只调用注入的存储器', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ success: true, token: 'access', refresh_token: 'new' }))
+      .mockResolvedValueOnce(Response.json({ id: 7, type: 'data', enabled: true }))
+    vi.stubGlobal('fetch', fetcher)
+    const store = vi.fn()
+    const client = new XianyuClient({ ...defaultSettings(), xianyuUrl: order.snapshot.xianyuUrl, refreshToken: 'old' }, store)
+    await client.card(7)
+    expect(fetcher.mock.calls[0][0]).toMatch(/auth\/refresh$/)
+    expect(new Headers(fetcher.mock.calls[1][1]?.headers).get('Authorization')).toBe('Bearer access')
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ refreshToken: 'new' }))
+    expect(localStorage.setItem).not.toHaveBeenCalled()
+  })
+
   it('仅重排现有库存，不新增卡密或修改录入凭据', async () => {
     const markers = { original: { orderId: 'old', rows: 5, kind: 'temporary' as const, at: order.createdAt } }
     const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'QUOTA\nLONG\nSHORT\nQUOTA', mirrorchyan_imports: markers }, false, { LONG: '2032-01-01T00:00:00+08:00' }, ['QUOTA'])

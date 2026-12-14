@@ -8,3 +8,4 @@ deploy/
 coverage/
 *.local
 .DS_Store
+.stock-local/

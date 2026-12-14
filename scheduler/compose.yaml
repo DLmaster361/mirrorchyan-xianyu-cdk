@@ -1,0 +1,34 @@
+name: mirror-stock
+services:
+  stock:
+    image: node:24-alpine
+    container_name: mirror-stock
+    restart: unless-stopped
+    user: node
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [node, /app/service.cjs]
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - ../.stock-local:/app:ro
+      - ./status.html:/status.html:ro
+      - state:/home/node
+    networks: [xianyu]
+    logging:
+      options:
+        max-size: "2m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9001/v1/status').then(async r=>{const s=await r.json();if(!r.ok||s.nextAt<Date.now()-60000)process.exit(1)})"]
+      interval: 60s
+      start_period: 10s
+      timeout: 5s
+      retries: 3
+volumes:
+  state:
+networks:
+  xianyu:
+    external: true
+    name: ${XIANYU_NETWORK:-xianyu_default}

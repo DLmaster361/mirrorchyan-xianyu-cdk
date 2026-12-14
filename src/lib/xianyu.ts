@@ -12,9 +12,14 @@ export class XianyuUnavailableError extends Error {
 }
 
 export class XianyuClient {
-  constructor(private settings: Settings) {}
+  constructor(private settings: Settings, private saveSettings = persistSettings) {}
 
   private async request<T>(path: string, init: RequestInit = {}, refreshed = false): Promise<T> {
+    if (!refreshed && !this.settings.accessToken && this.settings.refreshToken) {
+      try { await this.refresh(init.signal ?? undefined) }
+      catch { throw new XianyuUnavailableError('闲鱼会话刷新失败') }
+      refreshed = true
+    }
     const url = `${normalizeBase(this.settings.xianyuUrl)}/api/v1${path}`
     const headers = new Headers(init.headers)
     headers.set('Content-Type', 'application/json')
@@ -51,7 +56,7 @@ export class XianyuClient {
     this.settings.xianyuUrl = base
     this.settings.accessToken = result.token
     this.settings.refreshToken = result.refresh_token || ''
-    persistSettings(this.settings)
+    this.saveSettings(this.settings)
   }
 
   private async refresh(signal?: AbortSignal) {
@@ -61,7 +66,7 @@ export class XianyuClient {
     if (!result.success || !result.token) throw new Error('登录已过期，请重新连接闲鱼系统')
     this.settings.accessToken = result.token
     this.settings.refreshToken = result.refresh_token || ''
-    persistSettings(this.settings)
+    this.saveSettings(this.settings)
   }
 
   async cards(signal?: AbortSignal): Promise<Card[]> {
