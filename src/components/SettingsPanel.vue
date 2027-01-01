@@ -28,7 +28,7 @@ function connect() { emit('connect', username.value, password.value); password.v
       <p v-if="configError" class="configuration-required" role="status">{{ configError }}，完成后可切换其他页面。</p>
     <div class="settings-grid">
       <section class="panel settings-card">
-        <div class="panel-heading"><div class="title-with-icon"><Download :size="19" /><h2>首次下载核销</h2></div><span class="subtle-tag">必填配置</span></div>
+        <div class="panel-heading"><div class="title-with-icon"><Download :size="19" /><h2>核销与分成归属</h2></div><span class="subtle-tag">必填配置</span></div>
         <div class="settings-body"><fieldset :disabled="locked">
         <label for="rid" class="field-label">资源 RID <span>必填</span></label>
         <input id="rid" v-model="settings.rid" placeholder="请输入资源标识符" autocomplete="off" required />
@@ -40,7 +40,7 @@ function connect() { emit('connect', username.value, password.value); password.v
           <div><label for="channel" class="field-label">更新通道</label><select id="channel" v-model="settings.channel"><option value="stable">stable · 正式版</option><option value="beta">beta · 测试版</option><option value="alpha">alpha · 开发版</option></select></div>
           <div><label for="download-size" class="field-label">首次下载长度</label><select id="download-size" v-model.number="settings.downloadMiB"><option v-for="size in 5" :key="size" :value="size">{{ size }} MiB</option></select></div>
         </div>
-        <p class="field-help">OS / Arch 按资源发布配置填写；不区分平台的资源留空。</p>
+        <p class="field-help">批量购买只使用 RID。单张购买按发布配置填写 OS 和 Arch，不区分平台时留空。</p>
         </fieldset></div>
       </section>
       <section class="panel settings-card">

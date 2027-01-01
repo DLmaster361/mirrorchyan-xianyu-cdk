@@ -1,5 +1,6 @@
 import type { Order, Plan, PlanDetail, Payment, Snapshot } from '../types'
 import { MIB } from '../types'
+import { BulkMismatch, parseBulk } from './bulk'
 import { requestJson } from './http'
 import { nonJsonError, previewRequestUrl } from './preview'
 import { resolvePaymentUrl } from './payment'
@@ -25,22 +26,58 @@ export function loadPlan(planId: string, signal?: AbortSignal): Promise<PlanDeta
   return mirrorJson(`misc/plan/${encodeURIComponent(planId)}`, signal)
 }
 
-export async function createPayment(plan: PlanDetail, payment: Payment, signal?: AbortSignal) {
+export async function createPayment(plan: PlanDetail, payment: Payment, signal?: AbortSignal, count = 1) {
   const planId = payment === 'alipay' ? plan.alipay_id : plan.weixin_id
   if (!planId) throw new Error('该套餐暂不支持所选支付方式')
   const query = new URLSearchParams({ plan_id: planId, source: PLATFORM_ID })
-  const result = await mirrorJson<{ custom_order_id: string; pay_url?: string; html?: string; amount: number; title: string }>(
+  if (!Number.isInteger(count) || count < 1 || count > 200) throw new Error('每笔订单限购 1–200 张')
+  if (count > 1) query.set('buy_count', String(count))
+  const result = await mirrorJson<{ buy_count?: number; custom_order_id: string; pay_url?: string; html?: string; amount: number; title: string }>(
     `billing/order/${payment}/create?${query}`, signal,
   )
-  if (!result.custom_order_id) throw new Error('支付接口没有返回订单号，请到官方查询订单后再继续')
+  if (typeof result?.custom_order_id !== 'string' || !result.custom_order_id.trim()) throw new Error('支付接口没有返回订单号，请到官方查询订单后再继续')
+  if (count > 1 && !/^[\w-]{1,128}$/.test(result.custom_order_id)) throw new Error('批量订单号格式不兼容，请核对官方订单')
+  const unit = Math.round(Number(plan.price) * 100)
+  if ((count > 1 || Number(result.buy_count) > 1) && (result.buy_count !== count || unit <= 0 || result.amount !== unit * count)) {
+    throw new Error('官方返回的购买数量或金额与套餐不符，已停止展示付款码，请刷新价格后重试')
+  }
   return { ...result, pay_url: resolvePaymentUrl(result) }
 }
 
-export async function queryPayment(id: string, signal?: AbortSignal) {
+export async function queryPayment(id: string, signal?: AbortSignal, count = 1) {
   const query = new URLSearchParams({ custom_order_id: id })
-  const result = await requestJson<MirrorResult<{ cdk?: string; expired_at?: string }>>(`${base}/api/billing/order/query?${query}`, { signal })
-  if (result.code !== 0 || !result.data?.cdk?.trim()) return null
-  return { cdk: result.data.cdk.trim(), expiresAt: result.data.expired_at }
+  const result = await requestJson<MirrorResult<Record<string, unknown>>>(`${base}/api/billing/order/query?${query}`, { signal })
+  if (result.code !== 0 || !result.data) return null
+  if (count > 1) return { items: parseBulk(result.data, id, count) }
+  if (Array.isArray(result.data.items)) throw new BulkMismatch('单张订单收到批量查单结果，请核对官方订单')
+  if (typeof result.data.cdk !== 'string' || !result.data.cdk.trim()) return null
+  return { cdk: result.data.cdk.trim(), expiresAt: typeof result.data.expired_at === 'string' ? result.data.expired_at : undefined }
+}
+
+export async function preflightProject(rid: string, signal?: AbortSignal) {
+  const projects = await mirrorJson<{ resource: string }[]>('misc/project', signal)
+  if (!Array.isArray(projects) || !projects.some(p => p.resource === rid)) {
+    throw new Error('官方项目列表中未找到此 RID，请核对大小写')
+  }
+}
+
+export async function checkInBulk(order: Order, signal?: AbortSignal) {
+  const bulk = order.bulk
+  if (!bulk || !order.paidAt || bulk.count < 2 || bulk.items.length !== bulk.count || bulk.confirmedRid !== order.snapshot.rid) {
+    throw new Error('批量订单或分成 RID 尚未确认')
+  }
+  const url = previewRequestUrl(`${base}/api/billing/order/batch/check_in`)
+  const response = await fetch(url, {
+    method: 'POST', signal: AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]),
+    headers: { 'Content-Type': 'application/json' }, cache: 'no-store', credentials: 'same-origin', referrerPolicy: 'no-referrer',
+    body: JSON.stringify({ custom_order_id: order.id, rid: order.snapshot.rid, confirm_rid: bulk.confirmedRid }),
+  }).catch(() => { throw new Error('分成提交结果未确认，请稍后继续处理原订单') })
+  const result = await response.json().catch(() => null)
+  if (response.ok && result?.ec === 200 && result.completed === true) return
+  if (result?.ec === 429 || response.status === 429) throw new Error('分成提交过于频繁，请至少间隔 20 秒重试')
+  if (result?.msg === 'Project unavailable') throw new Error('该项目暂不支持分成，请核对官方订单')
+  if (result?.msg === 'No eligible codes') throw new Error('本批没有可分成的 CDK，请核对官方订单')
+  throw new Error('官方未确认整批分成完成，请稍后继续处理原订单')
 }
 
 export async function preflightResource(snapshot: Snapshot, signal?: AbortSignal) {

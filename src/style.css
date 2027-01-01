@@ -3378,3 +3378,32 @@ input::placeholder {
     transition: none !important;
   }
 }
+
+.purchase-mode {
+  margin-top: 14px;
+}
+.purchase-mode>button {
+  justify-content: center;
+}
+#confirm-rid {
+  font-size: 16px;
+}
+.attribution-rid {
+  margin: 0 0 10px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cdk-box code {
+  min-width: 0;
+  max-height: 10rem;
+  white-space: pre-wrap;
+  overflow-y: auto;
+}
+.cdk-records {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.status-badge.unavailable {
+  color: #a12d40;
+  background: #fdf1f3;
+}

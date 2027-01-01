@@ -1,7 +1,8 @@
 import type { Card, ImportReceipt, Order, Settings } from '../types'
 import { normalizeBase, persistSettings } from './storage'
 import { requestJson } from './http'
-import { cdkFingerprint, appendCdk } from './stock'
+import { usableIndexes } from './bulk'
+import { cdkFingerprint, appendCdks } from './stock'
 
 interface XianyuResponse<T> { success?: boolean; data?: T; message?: string; token?: string; refresh_token?: string }
 
@@ -80,28 +81,37 @@ export class XianyuClient {
     return card
   }
 
-  async importCdk(order: Order, signal?: AbortSignal): Promise<'inserted' | 'existing'> {
-    if (!order.cdk || !order.redeemedAt) throw new Error('付款与首次下载完成后才能录入')
+  async importCdk(order: Order, signal?: AbortSignal, indexes = usableIndexes(order)): Promise<'inserted' | 'existing'> {
+    const bulk = order.bulk
+    if (bulk) {
+      if (!bulk.attributedAt || !order.paidAt || bulk.confirmedRid !== order.snapshot.rid || bulk.items.length !== bulk.count
+        || !indexes.length || indexes.join() !== usableIndexes(order).join()) throw new Error('批量分成未完成或可用 CDK 有变，请重新核对')
+    } else if (!order.cdk || !order.redeemedAt) throw new Error('付款与首次下载完成后才能录入')
     if (normalizeBase(order.snapshot.xianyuUrl) !== normalizeBase(this.settings.xianyuUrl)) throw new Error('请连接此订单创建时使用的闲鱼系统地址后重试')
-    const fingerprint = await cdkFingerprint(order.cdk)
+    const keys = bulk ? indexes.map(i => bulk.items[i].cdk) : [order.cdk!]
+    const entries = await Promise.all(keys.map(async cdk => ({ cdk, fingerprint: await cdkFingerprint(cdk) })))
+    const orderId = bulk ? await cdkFingerprint(order.id) : order.id
     const card = await this.card(order.snapshot.cardId, signal)
     const markers = card.mirrorchyan_imports ?? {}
-    if (markers[fingerprint]) return 'existing'
-    const content = appendCdk(card.data_content || '', order.cdk, order.snapshot.kind)
+    const missing = entries.filter(({ fingerprint }) => !markers[fingerprint])
+    if (!missing.length) return 'existing'
+    const content = appendCdks(card.data_content || '', missing.map(item => item.cdk), order.snapshot.kind)
     signal?.throwIfAborted()
     const latest = await this.card(card.id, signal)
-    if (latest.mirrorchyan_imports?.[fingerprint]) return 'existing'
+    if (entries.every(({ fingerprint }) => latest.mirrorchyan_imports?.[fingerprint])) return 'existing'
     if ((latest.data_content || '') !== (card.data_content || '') || JSON.stringify(latest.mirrorchyan_imports ?? {}) !== JSON.stringify(markers)) {
       throw new Error('卡券库存刚刚发生变化，本次未写入，请重试')
     }
-    const receipt: ImportReceipt = { orderId: order.id, rows: order.snapshot.kind === 'temporary' ? 5 : 1, kind: order.snapshot.kind, at: new Date().toISOString() }
+    const receipt: ImportReceipt = { orderId, rows: order.snapshot.kind === 'temporary' ? 5 : 1, kind: order.snapshot.kind, at: new Date().toISOString() }
+    const receipts = { ...markers }
+    for (const { fingerprint } of missing) receipts[fingerprint] = receipt
     try {
       await this.request(`/cards/${card.id}`, {
         method: 'PUT', signal,
-        body: JSON.stringify({ data_content: content, mirrorchyan_imports: { ...markers, [fingerprint]: receipt } }),
+        body: JSON.stringify({ data_content: content, mirrorchyan_imports: receipts }),
       })
       const verified = await this.card(card.id, signal)
-      if (!verified.mirrorchyan_imports?.[fingerprint]) throw new Error('写入结果未确认，请保持此订单并重试核对')
+      if (!entries.every(({ fingerprint }) => verified.mirrorchyan_imports?.[fingerprint])) throw new Error('写入结果未确认，请保持此订单并重试核对')
     } catch (error) {
       if (error instanceof XianyuUnavailableError) throw new XianyuUnavailableError(error.message, true)
       throw error

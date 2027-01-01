@@ -172,3 +172,42 @@ describe('闲鱼卡券写入与恢复', () => {
     await expect(mock.client.importCdk(order)).rejects.toBeInstanceOf(XianyuUnavailableError)
   })
 })
+
+describe('批量订单追加库存', () => {
+  function purchase(): Order {
+    return {
+      ...order, paidAt: order.createdAt, cdk: undefined, redeemedAt: undefined,
+      bulk: {
+        count: 5, confirmedRid: order.snapshot.rid, attributedAt: order.createdAt,
+        items: ['A', 'B', 'C', 'D', 'E'].map(cdk => ({
+          cdk, blocked: cdk === 'C', transferred: cdk === 'D',
+          expiresAt: cdk === 'E' ? '2001-01-01T00:00:00Z' : '2099-01-01T00:00:00Z',
+        })),
+      },
+    }
+  }
+  it('可用临时码每张五行，整批只写一次，按码核对凭据', async () => {
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'old' })
+    const bulk = purchase()
+    expect(await mock.client.importCdk(bulk)).toBe('inserted')
+    expect(mock.card.data_content?.split('\n')).toEqual(['old', 'A', 'A', 'A', 'A', 'A', 'B', 'B', 'B', 'B', 'B'])
+    expect(Object.keys(mock.card.mirrorchyan_imports!)).toHaveLength(2)
+    expect(mock.card.mirrorchyan_imports![await cdkFingerprint('B')].orderId).not.toBe(order.id)
+    expect(await mock.client.importCdk(bulk)).toBe('existing')
+    expect(mock.fetcher.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
+  })
+  it('仅追加无凭据的独享码，分成未完成时拒绝写入', async () => {
+    const marker = { rows: 1, orderId: 'previous', at: order.createdAt, kind: 'exclusive' as const }
+    const mock = setup({ id: 7, name: '库存', type: 'data', enabled: true, data_content: 'old',
+      mirrorchyan_imports: { [await cdkFingerprint('A')]: marker } })
+    const bulk = purchase()
+    bulk.snapshot = { ...bulk.snapshot, kind: 'exclusive' }
+    bulk.bulk!.attributedAt = undefined
+    await expect(mock.client.importCdk(bulk)).rejects.toThrow('分成')
+    expect(mock.fetcher).not.toHaveBeenCalled()
+    bulk.bulk!.attributedAt = order.createdAt
+    expect(await mock.client.importCdk(bulk)).toBe('inserted')
+    expect(mock.card.data_content).toBe('old\nB')
+    expect(mock.card.mirrorchyan_imports![await cdkFingerprint('A')]).toEqual(marker)
+  })
+})

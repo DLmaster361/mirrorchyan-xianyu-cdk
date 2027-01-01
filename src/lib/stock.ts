@@ -5,11 +5,18 @@ export function stockLines(content: string): string[] {
 }
 
 export function appendCdk(content: string, cdk: string, kind: CardKind): string {
-  const key = cdk.trim()
-  if (!key || /[\r\n]/.test(cdk)) throw new Error('CDK 必须是单行非空内容')
-  const lines = stockLines(content)
-  if (lines.some(line => line.trim() === key)) throw new Error('卡券列表已存在此 CDK，但没有本工具的录入凭据；请人工核对，避免重复录入')
-  const rows = Array<string>(kind === 'temporary' ? 5 : 1).fill(key)
+  return appendCdks(content, [cdk], kind)
+}
+
+export function appendCdks(content: string, cdks: string[], kind: CardKind): string {
+  const existing = new Set(stockLines(content).map(line => line.trim()))
+  const rows = cdks.flatMap(cdk => {
+    const key = cdk.trim()
+    if (!key || /[\r\n]/.test(cdk)) throw new Error('CDK 必须是单行非空内容')
+    if (existing.has(key)) throw new Error('卡券列表已存在此 CDK，但没有本工具的录入凭据；请人工核对，避免重复录入')
+    existing.add(key)
+    return Array<string>(kind === 'temporary' ? 5 : 1).fill(key)
+  })
   return content + (content && !content.endsWith('\n') ? '\n' : '') + rows.join('\n')
 }
 

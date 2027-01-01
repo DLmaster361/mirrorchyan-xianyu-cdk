@@ -21,7 +21,7 @@ export function jsonFailure(message: string, status = 400): Response {
 }
 
 export function allowedMirrorPath(path: string): boolean {
-  return /^\/api\/misc\/plan(?:\/[a-zA-Z0-9_-]+)?$/.test(path)
+  return path === '/api/misc/project' || /^\/api\/misc\/plan(?:\/[a-zA-Z0-9_-]+)?$/.test(path)
     || /^\/api\/billing\/order\/(?:alipay\/create|weixin\/create|query)$/.test(path)
     || /^\/api\/resources\/[a-zA-Z0-9_-]+\/latest$/.test(path)
 }
@@ -174,6 +174,26 @@ export async function handleGateway(request: Request, fetcher: Fetcher = fetch):
       await response.body?.cancel()
       return response.ok ? new Response(null, { status: 204, headers: safeHeaders() }) : jsonFailure('官方遥测服务暂不可用', 502)
     }
+    if (url.pathname === '/bridge/mirror/api/billing/order/batch/check_in') {
+      if (request.method !== 'POST') return jsonFailure('仅支持 POST', 405)
+      if (!request.headers.get('Content-Type')?.includes('application/json')) return jsonFailure('仅接受 JSON', 415)
+      if (Number(request.headers.get('Content-Length')) > 1024) return jsonFailure('请求过大', 413)
+      const raw = await request.text()
+      if (raw.length > 1024) return jsonFailure('请求过大', 413)
+      const { custom_order_id, rid, confirm_rid } = JSON.parse(raw) ?? {}
+      if (typeof custom_order_id !== 'string' || !/^[\w-]{1,128}$/.test(custom_order_id)
+        || typeof rid !== 'string' || !/^[\w-]{1,120}$/.test(rid) || confirm_rid !== rid) return jsonFailure('订单号或 RID 确认无效')
+      const response = await fetcher(UPSTREAM + '/api/billing/order/batch/check_in', {
+        ...edgeFetchOptions(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(20_000) : undefined),
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ custom_order_id, rid, confirm_rid }),
+      })
+      if (!response.headers.get('Content-Type')?.toLowerCase().includes('json')) {
+        await response.body?.cancel()
+        return jsonFailure('分成提交结果未确认', 502)
+      }
+      return new Response(response.body, { status: response.status, headers: { ...safeHeaders(), 'Content-Type': 'application/json' } })
+    }
     if (url.pathname === '/bridge/redeem') {
       if (request.method !== 'POST') return jsonFailure('仅支持 POST', 405)
       if (!request.headers.get('Content-Type')?.includes('application/json')) return jsonFailure('仅接受 JSON', 415)
@@ -184,8 +204,14 @@ export async function handleGateway(request: Request, fetcher: Fetcher = fetch):
     if (request.method !== 'GET') return jsonFailure('仅支持 GET', 405)
     const params = new URLSearchParams()
     if (path.endsWith('/query') && !url.searchParams.get('custom_order_id')) return jsonFailure('缺少订单号', 400)
-    const allowed = path.endsWith('/create') ? ['plan_id', 'source']
-      : path.endsWith('/query') ? ['custom_order_id'] : ['os', 'arch', 'channel']
+    if (path.endsWith('/create') && url.searchParams.has('buy_count')) {
+      const counts = url.searchParams.getAll('buy_count')
+      if (counts.length !== 1 || !/^[1-9]\d{0,2}$/.test(counts[0]) || Number(counts[0]) < 2 || Number(counts[0]) > 200) {
+        return jsonFailure('批量订单限购 2–200 张')
+      }
+    }
+    const allowed = path.endsWith('/create') ? ['plan_id', 'source', 'buy_count']
+      : path.endsWith('/query') ? ['custom_order_id'] : path.startsWith('/api/resources/') ? ['os', 'arch', 'channel'] : []
     url.searchParams.forEach((value, key) => { if (allowed.includes(key)) params.set(key, value) })
     if (path.endsWith('/create')) params.set('source', PLATFORM_ID)
     if (path.startsWith('/api/resources/')) params.set('user_agent', PLATFORM_ID)

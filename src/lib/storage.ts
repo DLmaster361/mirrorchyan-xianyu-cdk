@@ -36,6 +36,19 @@ export function readOrders(): Order[] {
   if (!Array.isArray(parsed) || parsed.some(order => !order || typeof order.id !== 'string' || !order.snapshot || !Array.isArray(order.events))) {
     throw new Error('本地订单格式无效，请保留原始数据后处理')
   }
+  for (const order of parsed as Order[]) {
+    const bulk = order.bulk
+    if (!bulk) continue
+    if (!Number.isInteger(bulk.count) || bulk.count < 2 || bulk.count > 200
+      || !bulk.confirmedRid || bulk.confirmedRid !== order.snapshot.rid || !Array.isArray(bulk.items)
+      || bulk.items.length > bulk.count || bulk.items.some(item => !item || typeof item.cdk !== 'string'
+        || typeof item.expiresAt !== 'string' || typeof item.blocked !== 'boolean' || typeof item.transferred !== 'boolean')
+      || (bulk.submittedAt !== undefined && !Number.isFinite(bulk.submittedAt))
+      || (bulk.attributedAt && (!order.paidAt || bulk.items.length !== bulk.count))
+      || (order.importedAt && (!bulk.attributedAt || !Array.isArray(bulk.importedIndexes)))) {
+      throw new Error('本地批量订单格式无效，请保留原始数据后处理')
+    }
+  }
   return parsed
 }
 
@@ -58,6 +71,7 @@ export function readBatch(): Batch | null {
     || !parsed.snapshot || typeof parsed.snapshot.xianyuUrl !== 'string'
     || !Number.isInteger(parsed.snapshot.cardId) || parsed.snapshot.cardId < (parsed.snapshot.localOnly ? 0 : 1)
     || typeof parsed.snapshot.rid !== 'string'
+    || (parsed.confirmedRid !== undefined && (!parsed.confirmedRid || parsed.confirmedRid !== parsed.snapshot.rid || parsed.total < 2))
     || !['monthly', 'quarterly', 'annual'].includes(parsed.snapshot.plan)
     || !['temporary', 'exclusive'].includes(parsed.snapshot.kind)
     || !['alipay', 'weixin'].includes(parsed.snapshot.payment)) {

@@ -1,7 +1,7 @@
 export type PlanKey = 'monthly' | 'quarterly' | 'annual'
 export type CardKind = 'temporary' | 'exclusive'
 export type Payment = 'alipay' | 'weixin'
-export type Phase = 'waiting' | 'paid' | 'redeeming' | 'importing' | 'done' | 'error' | 'paused'
+export type Phase = 'waiting' | 'issuing' | 'paid' | 'redeeming' | 'attributing' | 'importing' | 'done' | 'error' | 'paused'
 
 export interface Settings {
   xianyuUrl: string
@@ -62,9 +62,18 @@ export interface Snapshot {
 
 export interface Batch {
   id: string
+  // Absent for older tasks that must continue one order at a time.
+  confirmedRid?: string
   total: number
   snapshot: Snapshot
   status: 'running' | 'paused' | 'done' | 'stopped'
+}
+
+export interface BulkItem {
+  cdk: string
+  expiresAt: string
+  blocked: boolean
+  transferred: boolean
 }
 
 export interface Order {
@@ -76,6 +85,15 @@ export interface Order {
   payUrl: string
   phase: Phase
   snapshot: Snapshot
+  bulk?: {
+    count: number
+    confirmedRid: string
+    items: BulkItem[]
+    submittedAt?: number
+    attributedAt?: string
+    importedIndexes?: number[]
+    skipped?: number
+  }
   cdk?: string
   expiresAt?: string
   paidAt?: string
@@ -92,7 +110,7 @@ export interface Order {
 export const PLAN_LABELS: Record<PlanKey, string> = { monthly: '月卡', quarterly: '季卡', annual: '年卡' }
 export const KIND_LABELS: Record<CardKind, string> = { temporary: '临时', exclusive: '独享' }
 export const PHASE_LABELS: Record<Phase, string> = {
-  waiting: '等待付款', paid: '已付款', redeeming: '首次下载中', importing: '录入卡券中',
+  waiting: '等待付款', issuing: '发码中', paid: '已付款', redeeming: '首次下载中', attributing: '确认分成中', importing: '录入卡券中',
   done: '已完成', error: '需要处理', paused: '已暂停',
 }
 export const MIB = 1024 * 1024

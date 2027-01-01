@@ -36,6 +36,17 @@ try {
     const payment = await onRequest({ request: new Request('https://desk.example.com/bridge/mirror/api/billing/order/query?custom_order_id=test-order&eo_token=private') })
     assert.equal(payment.status, 200)
     assert.equal(calls.at(-1).url, 'https://mirrorchyan.com/api/billing/order/query?custom_order_id=test-order')
+    const bulk = await onRequest({ request: new Request('https://desk.example.com/bridge/mirror/api/billing/order/weixin/create?plan_id=plan&buy_count=2') })
+    assert.equal(bulk.status, 200)
+    assert.equal(new URL(calls.at(-1).url).searchParams.get('buy_count'), '2')
+    const data = { custom_order_id: 'test-order', rid: 'Test', confirm_rid: 'Test' }
+    const attribution = await onRequest({ request: new Request('https://desk.example.com/bridge/mirror/api/billing/order/batch/check_in', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    }) })
+    assert.equal(attribution.status, 200)
+    assert.equal(calls.at(-1).url, 'https://mirrorchyan.com/api/billing/order/batch/check_in')
+    assert.equal(calls.at(-1).init.method, 'POST')
+    assert.deepEqual(JSON.parse(calls.at(-1).init.body), data)
     const preflight = await onRequest({ request: new Request('https://desk.example.com/bridge/mirror/api/resources/Test/latest?os=win&arch=x64&channel=stable&eo_token=private') })
     assert.equal(preflight.status, 200)
     const forwarded = new URL(calls.at(-1).url)
