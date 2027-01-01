@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import {
   ArrowUpRight, Check, CheckCheck, CircleHelp, Clipboard, CreditCard, Download,
   ExternalLink, Gift, History, KeyRound, Layers3, Link2, LoaderCircle, LockKeyhole,
-  Pause, Plus, QrCode, RefreshCw, Settings2, ShieldCheck, Ticket, X,
+  Square, Plus, QrCode, RefreshCw, Settings2, ShieldCheck, Ticket, X,
 } from '@lucide/vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 import { useDeskNavigation } from './composables/useDeskNavigation'
@@ -11,7 +11,7 @@ import type { DeskTab } from './composables/useDeskNavigation'
 import PaymentCode from './components/PaymentCode.vue'
 import { formatPaymentAmount } from './lib/payment'
 import CdkList from './components/CdkList.vue'
-import { importedCount, orderKeys } from './lib/bulk'
+import { importedCount, MAX_PURCHASE, orderKeys, validQuantity } from './lib/bulk'
 import { CDK_STATUS_LABELS, cdkCount as countKeys, cdkStatus, isComplete } from './lib/cdks'
 import { useDesk } from './composables/useDesk'
 import { KIND_LABELS, MIB, PHASE_LABELS, PLAN_LABELS } from './types'
@@ -21,7 +21,7 @@ const desk = useDesk()
 const {
   settings, orders, cards, plan, kind, payment, active, selectedPlan,
   busy, connecting, connected, connectionError, connectionLabel, plansLoading, progress, notice, storageError,
-  repeatCount, chunks, batch, batchCompleted, batchSkipped, batchRunning, batchPending, workflowLocked, localOnly,
+  quantity, running, workflowLocked, localOnly,
   configError, configReady, paymentRefreshVersion,
 } = desk
 const { tab, navigate } = useDeskNavigation(configReady)
@@ -30,25 +30,24 @@ const showCdk = ref(false)
 const copied = ref(false)
 const planKeys: PlanKey[] = ['monthly', 'quarterly', 'annual']
 const sourceUrl = 'https://github.com/DLmaster361/mirrorchyan-xianyu-cdk'
-const running = computed(() => active.value && !['done', 'error', 'paused'].includes(active.value.phase))
 const cdkCount = computed(() => countKeys(orders.value))
 const completeCount = computed(() => orders.value.filter(isComplete).length)
 const importedRows = computed(() => orders.value.reduce((total, order) =>
   total + importedCount(order) * (order.snapshot.kind === 'temporary' ? 5 : 1), 0))
 const activeKeys = computed(() => active.value ? orderKeys(active.value) : [])
 const canOrder = computed(() => configReady.value && !!selectedPlan.value && !busy.value && !connecting.value
-  && !batchPending.value && !storageError.value && chunks.value.length > 0)
+  && !running.value && !storageError.value && validQuantity(quantity.value))
 const estimatedTotal = computed(() => {
   const price = Number(selectedPlan.value?.price)
-  return Number.isFinite(price) && Number.isInteger(repeatCount.value) && repeatCount.value > 0 ? (price * repeatCount.value).toFixed(2) : '—'
+  return Number.isFinite(price) && validQuantity(quantity.value) ? (price * quantity.value).toFixed(2) : '—'
 })
 const stages = computed(() => {
   const order = active.value
   const saveOnly = order ? order.snapshot.localOnly || (isComplete(order) && !order.importedAt) : localOnly.value
   return [
     { label: '扫码付款', detail: order?.paidAt ? '官方已确认付款' : '等待支付平台确认', icon: CreditCard, done: !!order?.paidAt, current: order?.phase === 'waiting' },
-    ...(order?.bulk || (!order && chunks.value[0] > 1) ? [
-      { label: '批量发码', detail: `已发放 ${order?.bulk?.items.length ?? 0} / ${order?.bulk?.count ?? chunks.value[0] ?? 0} 张`, icon: KeyRound,
+    ...(order?.bulk || (!order && quantity.value > 1) ? [
+      { label: '批量发码', detail: `已发放 ${order?.bulk?.items.length ?? 0} / ${order?.bulk?.count ?? quantity.value} 张`, icon: KeyRound,
         done: !!order?.bulk && order.bulk.items.length === order.bulk.count, current: order?.phase === 'issuing' },
       { label: '分成归属', detail: (order?.bulk?.attributedAt ? '已处理 · ' : '') + (order?.snapshot.rid ?? settings.rid), icon: ShieldCheck,
         done: !!order?.bulk?.attributedAt, current: order?.phase === 'attributing' },
@@ -76,7 +75,7 @@ async function copyCdk() {
 }
 
 function exportOrders() {
-  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), orders: orders.value, batch: batch.value }, null, 2)], { type: 'application/json' })
+  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), orders: orders.value }, null, 2)], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
@@ -123,40 +122,36 @@ onMounted(() => { void desk.refreshPlans() })
               <div class="panel-heading"><div class="title-with-icon"><span class="panel-icon"><Plus :size="19" /></span><h2>新建 CDK 订单</h2></div><span class="subtle-tag">官方实时价格</span></div>
               <div class="panel-body">
                 <div class="field-heading"><span>订阅时长</span><button class="text-button muted" :disabled="plansLoading" @click="desk.refreshPlans"><RefreshCw :size="13" :class="{ spin: plansLoading }" />刷新价格</button></div>
-                <div class="plan-options" role="group" aria-label="订阅时长"><button v-for="key in planKeys" :key="key" :disabled="workflowLocked || batchPending" :aria-pressed="plan === key" class="plan-option" :class="{ selected: plan === key }" @click="plan = key"><span class="radio-dot"><span v-if="plan === key"></span></span><span class="plan-name">{{ PLAN_LABELS[key] }}</span><span class="plan-price"><small>¥</small>{{ desk.plans.value.find(item => item.plan_id === `gametools_${key}`)?.price || '—' }}</span></button></div>
+                <div class="plan-options" role="group" aria-label="订阅时长"><button v-for="key in planKeys" :key="key" :disabled="workflowLocked" :aria-pressed="plan === key" class="plan-option" :class="{ selected: plan === key }" @click="plan = key"><span class="radio-dot"><span v-if="plan === key"></span></span><span class="plan-name">{{ PLAN_LABELS[key] }}</span><span class="plan-price"><small>¥</small>{{ desk.plans.value.find(item => item.plan_id === `gametools_${key}`)?.price || '—' }}</span></button></div>
 
-                <template v-if="connected"><label class="field-label">卡券类型</label><div class="type-options"><button class="type-option" :disabled="workflowLocked || batchPending" :class="{ selected: kind === 'temporary' }" :aria-pressed="kind === 'temporary'" @click="kind = 'temporary'"><span class="type-icon"><Layers3 :size="21" /></span><span><strong>临时卡券</strong><small>同一 CDK 录入 5 行</small></span><span class="choice-check"><Check v-if="kind === 'temporary'" :size="13" /></span></button><button class="type-option" :disabled="workflowLocked || batchPending" :class="{ selected: kind === 'exclusive' }" :aria-pressed="kind === 'exclusive'" @click="kind = 'exclusive'"><span class="type-icon"><KeyRound :size="21" /></span><span><strong>独享卡券</strong><small>录入 1 行</small></span><span class="choice-check"><Check v-if="kind === 'exclusive'" :size="13" /></span></button></div></template>
-                <label class="field-label">支付方式</label><div class="payment-options"><button :disabled="workflowLocked || batchPending" :class="{ selected: payment === 'alipay' }" :aria-pressed="payment === 'alipay'" @click="payment = 'alipay'"><span class="pay-symbol alipay">支</span>支付宝<span class="choice-check"><Check v-if="payment === 'alipay'" :size="13" /></span></button><button :disabled="workflowLocked || batchPending" :class="{ selected: payment === 'weixin' }" :aria-pressed="payment === 'weixin'" @click="payment = 'weixin'"><span class="pay-symbol weixin">微</span>微信支付<span class="choice-check"><Check v-if="payment === 'weixin'" :size="13" /></span></button></div>
+                <template v-if="connected"><label class="field-label">卡券类型</label><div class="type-options"><button class="type-option" :disabled="workflowLocked" :class="{ selected: kind === 'temporary' }" :aria-pressed="kind === 'temporary'" @click="kind = 'temporary'"><span class="type-icon"><Layers3 :size="21" /></span><span><strong>临时卡券</strong><small>同一 CDK 录入 5 行</small></span><span class="choice-check"><Check v-if="kind === 'temporary'" :size="13" /></span></button><button class="type-option" :disabled="workflowLocked" :class="{ selected: kind === 'exclusive' }" :aria-pressed="kind === 'exclusive'" @click="kind = 'exclusive'"><span class="type-icon"><KeyRound :size="21" /></span><span><strong>独享卡券</strong><small>录入 1 行</small></span><span class="choice-check"><Check v-if="kind === 'exclusive'" :size="13" /></span></button></div></template>
+                <label class="field-label">支付方式</label><div class="payment-options"><button :disabled="workflowLocked" :class="{ selected: payment === 'alipay' }" :aria-pressed="payment === 'alipay'" @click="payment = 'alipay'"><span class="pay-symbol alipay">支</span>支付宝<span class="choice-check"><Check v-if="payment === 'alipay'" :size="13" /></span></button><button :disabled="workflowLocked" :class="{ selected: payment === 'weixin' }" :aria-pressed="payment === 'weixin'" @click="payment = 'weixin'"><span class="pay-symbol weixin">微</span>微信支付<span class="choice-check"><Check v-if="payment === 'weixin'" :size="13" /></span></button></div>
 
-                <div class="repeat-field"><label for="repeat-count" class="field-label">购买数量<span>1–1000 张</span></label><input id="repeat-count" v-model.number="repeatCount" type="number" min="1" max="1000" step="1" :disabled="workflowLocked || batchPending" /></div>
-                <div class="order-summary"><div><span>预计合计</span><strong>{{ PLAN_LABELS[plan] }}<template v-if="connected"> · {{ KIND_LABELS[kind] }}</template> × {{ repeatCount || '—' }}</strong></div><div class="total-price"><small>¥</small>{{ estimatedTotal }}</div></div>
-                <button class="button primary order-button" :disabled="!canOrder" @click="desk.startOrder"><LoaderCircle v-if="busy" :size="18" class="spin" /><QrCode v-else :size="18" />{{ batchRunning ? '补货中' : '开始补货' }}</button>
-                <p v-if="!batchPending && chunks[0] > 1" class="secure-caption">
-                  {{ chunks.length === 1 ? '合并为 1 笔付款' : '分 ' + chunks.length + ' 笔付款，每笔张数为 ' + chunks.join('、') }}
-                </p>
-                <div v-if="batch" class="batch-progress" role="status" aria-live="polite">
-                  <div class="batch-progress-heading"><strong>{{ batch.status === 'done' ? '补货完成' : batch.status === 'stopped' ? '补货已结束' : batchRunning ? '补货中' : '补货已暂停' }}</strong><span>已处理 {{ batchCompleted }} / {{ batch.total }} 张</span></div>
-                  <progress :value="batchCompleted" :max="batch.total" aria-label="补货进度"></progress>
-                  <p>{{ PLAN_LABELS[batch.snapshot.plan] }}<template v-if="!batch.snapshot.localOnly"> · {{ KIND_LABELS[batch.snapshot.kind] }}</template> · {{ batch.snapshot.localOnly ? '仅保存 CDK' : batch.snapshot.cardName }} · RID {{ batch.snapshot.rid }}</p>
-                  <p v-if="batchSkipped" class="inline-error">已跳过 {{ batchSkipped }} 张不可用 CDK</p>
-                  <div v-if="batchPending" class="batch-actions">
-                    <button v-if="batchRunning" class="button secondary small" @click="desk.pause"><Pause :size="14" />暂停补货</button>
-                    <button v-else class="button secondary small" :disabled="busy || !!storageError" @click="desk.resumeBatch"><RefreshCw :size="14" />继续补货</button>
-                    <button class="text-button muted" :disabled="busy" @click="desk.stopBatch">结束循环</button>
-                  </div>
+                <div class="quantity-field">
+                  <label for="quantity" class="field-label">购买数量<span>1–{{ MAX_PURCHASE }} 张</span></label>
+                  <input id="quantity" v-model.number="quantity" type="number" min="1" :max="MAX_PURCHASE" step="1"
+                    :aria-invalid="!validQuantity(quantity)" :disabled="workflowLocked" />
+                  <p v-if="!validQuantity(quantity)" class="inline-error" role="alert">请输入 1–{{ MAX_PURCHASE }} 之间的整数</p>
                 </div>
+                <div class="order-summary"><div><span>预计合计</span><strong>{{ PLAN_LABELS[plan] }}<template v-if="connected"> · {{ KIND_LABELS[kind] }}</template> × {{ quantity || '—' }}</strong></div><div class="total-price"><small>¥</small>{{ estimatedTotal }}</div></div>
+                <button v-if="running" class="button order-button interrupt-button" @click="desk.interrupt">
+                  <Square :size="16" fill="currentColor" />中断
+                </button>
+                <button v-else class="button primary order-button" :disabled="!canOrder" @click="desk.startOrder">
+                  <QrCode :size="18" />开始补货
+                </button>
               </div>
             </section>
 
             <div class="right-column">
               <section class="panel payment-panel"><div class="panel-heading"><div class="title-with-icon"><QrCode :size="19" /><h2>支付与处理进度</h2></div><span v-if="active" class="status-badge" :class="active.phase">{{ PHASE_LABELS[active.phase] }}</span><span v-else class="subtle-tag">等待创建</span></div>
-                <div v-if="!active" class="payment-empty"><div class="qr-placeholder"><QrCode :size="68" :stroke-width="1.1" /><span class="placeholder-corner top-left"></span><span class="placeholder-corner top-right"></span><span class="placeholder-corner bottom-left"></span><span class="placeholder-corner bottom-right"></span></div><h3>等待生成付款码</h3></div>
+                <div v-if="!active" class="payment-empty"><div class="qr-placeholder"><QrCode :size="68" :stroke-width="1.1" /><span class="placeholder-corner top-left"></span><span class="placeholder-corner top-right"></span><span class="placeholder-corner bottom-left"></span><span class="placeholder-corner bottom-right"></span></div><h3>{{ running ? '正在创建订单' : '等待生成付款码' }}</h3></div>
                 <div v-else class="payment-active">
-                  <template v-if="!active.paidAt">
+                  <template v-if="active.phase === 'waiting'">
                     <PaymentCode :value="active.payUrl" :refresh-version="paymentRefreshVersion" />
                     <h3>使用{{ active.snapshot.payment === 'alipay' ? '支付宝' : '微信' }}扫码付款</h3>
                     <p>¥ {{ formatPaymentAmount(active.amount) }} · {{ active.title }}<template v-if="active.bulk"> × {{ active.bulk.count }}</template></p>
-                    <span class="small-hint">{{ active.phase === 'waiting' ? '每 2 秒自动查询付款结果，请保持页面开启' : '自动查询已暂停，可点击下方继续' }}</span>
+                    <span class="small-hint">每 2 秒自动查询付款结果</span>
                   </template>
                   <template v-else>
                     <div class="result-icon" :class="{ success: active.phase === 'done' }">
@@ -167,30 +162,26 @@ onMounted(() => { void desk.refreshPlans() })
                     <h3>{{ active.phase === 'done' ? CDK_STATUS_LABELS[cdkStatus(active)] : PHASE_LABELS[active.phase] }}</h3>
                     <p>{{ active.snapshot.localOnly ? '仅保存 CDK' : active.snapshot.cardName }} · {{ PLAN_LABELS[active.snapshot.plan] }}<template v-if="!active.snapshot.localOnly"> · {{ KIND_LABELS[active.snapshot.kind] }}</template></p>
                     <span v-if="active.bulk" class="small-hint">已发码 {{ active.bulk.items.length }} / {{ active.bulk.count }} 张 · 可用 {{ activeKeys.length }} 张</span>
+                    <span v-if="active.bulk?.skipped" class="inline-error">已跳过 {{ active.bulk.skipped }} 张不可用 CDK</span>
+                    <span v-if="active.phase === 'interrupted'" class="small-hint">官方订单仍保留，可在「本地订单」中查看。</span>
                     <div v-if="activeKeys.length" class="cdk-box">
                       <code>{{ showCdk ? activeKeys.join('\n') : '•••••••• •••••••• ••••••••' }}</code>
                       <button class="text-button" @click="showCdk = !showCdk">{{ showCdk ? '隐藏' : '显示' }}</button>
                       <button class="icon-button" :aria-label="copied ? '已复制' : '复制可用 CDK'" @click="copyCdk"><Check v-if="copied" :size="16" /><Clipboard v-else :size="16" /></button>
                     </div>
                   </template>
-                  <div v-if="active.error" class="inline-error">{{ active.error }}</div>
+                  <div v-if="active.error && active.error !== notice" class="inline-error">{{ active.error }}</div>
                   <div class="order-id">订单 {{ active.id }}</div>
-                  <div class="order-actions">
-                    <button v-if="running" class="button secondary small" @click="desk.pause"><Pause :size="14" />暂停</button>
-                    <button v-if="!isComplete(active) && !busy" class="button secondary small" :disabled="!!storageError" @click="desk.resume()"><RefreshCw :size="14" />{{ ['waiting', 'issuing'].includes(active.phase) ? '立即查询' : '继续处理' }}</button>
-                  </div>
                 </div>
                 <div class="steps"><div v-for="stage in stages" :key="stage.label" class="step" :class="{ complete: stage.done, current: stage.current }"><span class="step-circle"><Check v-if="stage.done" :size="14" /><component :is="stage.icon" v-else :size="15" /></span><div><strong>{{ stage.label }}</strong><span>{{ stage.detail }}</span></div><LoaderCircle v-if="stage.current && busy" class="spin step-loading" :size="15" /></div></div>
               </section>
 
             </div>
           </div>
-          <CdkList :orders="orders" />
-          <section class="panel recent-panel"><div class="panel-heading"><div class="title-with-icon"><History :size="18" /><h2>最近订单</h2><span class="subtle-tag">{{ orders.length }}</span></div><button class="text-button muted" @click="navigate('history')">查看全部<ArrowUpRight :size="14" /></button></div><div v-if="!orders.length" class="recent-empty"><History :size="23" /><div><strong>暂无订单</strong></div></div><div v-else class="recent-list"><button v-for="order in orders.slice(0, 3)" :key="order.id" :disabled="workflowLocked" @click="desk.selectOrder(order)"><span class="mini-ticket"><Ticket :size="18" /></span><span class="recent-title"><strong>{{ PLAN_LABELS[order.snapshot.plan] }}<template v-if="order.bulk"> × {{ order.bulk.count }}</template><template v-if="!order.snapshot.localOnly"> · {{ KIND_LABELS[order.snapshot.kind] }}</template></strong><small>{{ date(order.createdAt) }} · {{ order.snapshot.cardName || '仅保存 CDK' }}</small></span><span class="recent-amount">¥ {{ formatPaymentAmount(order.amount) }}</span><span class="status-badge" :class="order.phase">{{ PHASE_LABELS[order.phase] }}</span><ArrowUpRight :size="16" /></button></div></section>
         </template>
 
         <CdkList v-else-if="tab === 'cdks'" :orders="orders" />
-        <template v-else><section class="panel history-panel"><div class="panel-heading"><h2>全部本地订单</h2><span class="subtle-tag">{{ orders.length }} 笔</span></div><div v-if="!orders.length" class="history-empty"><History :size="40" /><h3>暂无订单</h3><button class="button primary" @click="newPurchase">新建订单</button></div><div v-else class="history-list"><article v-for="order in orders" :key="order.id" class="history-item"><div class="history-item-head"><span class="mini-ticket"><Ticket :size="20" /></span><div><strong>{{ PLAN_LABELS[order.snapshot.plan] }}<template v-if="order.bulk"> × {{ order.bulk.count }}</template><template v-if="!order.snapshot.localOnly"> · {{ KIND_LABELS[order.snapshot.kind] }}</template></strong><p>{{ date(order.createdAt) }} · {{ order.snapshot.cardName || '仅保存 CDK' }}</p></div><span class="status-badge" :class="order.phase">{{ PHASE_LABELS[order.phase] }}</span><strong>¥ {{ formatPaymentAmount(order.amount) }}</strong></div><div class="history-meta"><span>订单 <code>{{ order.id }}</code></span><span>RID {{ order.snapshot.rid }}</span></div><details><summary>查看处理记录</summary><ul class="event-list"><li v-for="(event, index) in order.events" :key="index"><time>{{ date(event.at) }}</time><span>{{ event.text }}</span></li></ul></details><div class="history-actions"><button class="text-button" :disabled="workflowLocked" @click="desk.selectOrder(order); navigate('purchase')">{{ order.phase === 'done' ? '查看结果' : '查看与恢复' }}<ArrowUpRight :size="14" /></button></div></article></div></section><p class="backup-note"><LockKeyhole :size="14" /> 备份文件包含 CDK 明文，请妥善保管。令牌与密码不会包含在订单备份中。</p></template>
+        <template v-else><section class="panel history-panel"><div class="panel-heading"><h2>全部本地订单</h2><span class="subtle-tag">{{ orders.length }} 笔</span></div><div v-if="!orders.length" class="history-empty"><History :size="40" /><h3>暂无订单</h3><button class="button primary" @click="newPurchase">新建订单</button></div><div v-else class="history-list"><article v-for="order in orders" :key="order.id" class="history-item"><div class="history-item-head"><span class="mini-ticket"><Ticket :size="20" /></span><div><strong>{{ PLAN_LABELS[order.snapshot.plan] }}<template v-if="order.bulk"> × {{ order.bulk.count }}</template><template v-if="!order.snapshot.localOnly"> · {{ KIND_LABELS[order.snapshot.kind] }}</template></strong><p>{{ date(order.createdAt) }} · {{ order.snapshot.cardName || '仅保存 CDK' }}</p></div><span class="status-badge" :class="order.phase">{{ PHASE_LABELS[order.phase] }}</span><strong>¥ {{ formatPaymentAmount(order.amount) }}</strong></div><div class="history-meta"><span>订单 <code>{{ order.id }}</code></span><span>RID {{ order.snapshot.rid }}</span></div><details><summary>查看处理记录</summary><ul class="event-list"><li v-for="(event, index) in order.events" :key="index"><time>{{ date(event.at) }}</time><span>{{ event.text }}</span></li></ul></details><div class="history-actions"><button class="text-button" :disabled="workflowLocked || connecting || !!storageError" @click="desk.openOrder(order); navigate('purchase')">{{ isComplete(order) ? '查看结果' : '开始处理原订单' }}<ArrowUpRight :size="14" /></button></div></article></div></section><p class="backup-note"><LockKeyhole :size="14" /> 备份文件包含 CDK 明文，请妥善保管。令牌与密码不会包含在订单备份中。</p></template>
         <footer class="page-footer"><span>非 Mirror 酱官方项目 <span class="footer-dot">·</span><a :href="sourceUrl" target="_blank" rel="noreferrer">查看源码<ExternalLink :size="12" /></a></span></footer>
       </main>
     </div>

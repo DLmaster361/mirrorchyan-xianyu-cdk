@@ -1,6 +1,6 @@
 import type { Order, Plan, PlanDetail, Payment, Snapshot } from '../types'
 import { MIB } from '../types'
-import { BulkMismatch, parseBulk } from './bulk'
+import { BulkMismatch, parseBulk, validQuantity } from './bulk'
 import { requestJson } from './http'
 import { nonJsonError, previewRequestUrl } from './preview'
 import { resolvePaymentUrl } from './payment'
@@ -30,7 +30,7 @@ export async function createPayment(plan: PlanDetail, payment: Payment, signal?:
   const planId = payment === 'alipay' ? plan.alipay_id : plan.weixin_id
   if (!planId) throw new Error('该套餐暂不支持所选支付方式')
   const query = new URLSearchParams({ plan_id: planId, source: PLATFORM_ID })
-  if (!Number.isInteger(count) || count < 1 || count > 200) throw new Error('每笔订单限购 1–200 张')
+  if (!validQuantity(count)) throw new Error('每笔订单限购 1–200 张')
   if (count > 1) query.set('buy_count', String(count))
   const result = await mirrorJson<{ buy_count?: number; custom_order_id: string; pay_url?: string; html?: string; amount: number; title: string }>(
     `billing/order/${payment}/create?${query}`, signal,
@@ -72,13 +72,13 @@ export async function checkInBulk(order: Order, signal?: AbortSignal) {
     method: 'POST', signal: AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]),
     headers: { 'Content-Type': 'application/json' }, cache: 'no-store', credentials: 'same-origin', referrerPolicy: 'no-referrer',
     body: JSON.stringify({ custom_order_id: order.id, rid, confirm_rid: rid }),
-  }).catch(() => { throw new Error('分成提交结果未确认，请稍后继续处理原订单') })
+  }).catch(() => { throw new Error('分成提交结果未确认，请稍后在本地订单中重试') })
   const result = await response.json().catch(() => null)
   if (response.ok && result?.ec === 200 && result.completed === true) return
   if (result?.ec === 429 || response.status === 429) throw new Error('分成提交过于频繁，请至少间隔 20 秒重试')
   if (result?.msg === 'Project unavailable') throw new Error('该项目暂不支持分成，请核对官方订单')
   if (result?.msg === 'No eligible codes') throw new Error('本批没有可分成的 CDK，请核对官方订单')
-  throw new Error('官方未确认整批分成完成，请稍后继续处理原订单')
+  throw new Error('官方未确认整批分成完成，请稍后在本地订单中重试')
 }
 
 export async function preflightResource(snapshot: Snapshot, signal?: AbortSignal) {
@@ -123,10 +123,10 @@ export async function redeem(order: Order, signal: AbortSignal, onProgress: (byt
     if (received !== target) throw new Error('下载未达到目标长度，未录入卡券；请重试')
     return received
   } catch (error) {
-    if (signal.aborted) throw new Error('操作已暂停')
+    if (signal.aborted) throw new Error('操作已中断')
     if (controller.signal.aborted) throw new Error('首次下载超时，请重试')
     if (error instanceof TypeError || (error instanceof Error && /network error|failed to fetch|load failed/i.test(error.message))) {
-      throw new Error('首次下载连接中断，CDK 已保存；请继续处理当前订单，无需重新付款')
+      throw new Error('首次下载连接中断，CDK 已保存；请在本地订单中重试，无需重新付款')
     }
     throw error
   } finally {

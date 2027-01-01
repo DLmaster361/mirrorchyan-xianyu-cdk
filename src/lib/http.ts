@@ -13,7 +13,7 @@ export async function requestJson<T>(url: string, init: RequestInit = {}, accept
     if (!response.ok && !acceptedStatuses.includes(response.status)) throw new Error(data.message || data.msg || `请求失败（HTTP ${response.status}）`)
     return data
   } catch (error) {
-    if (init.signal?.aborted) throw new Error('操作已暂停')
+    if (init.signal?.aborted) throw new Error('操作已中断')
     if (controller.signal.aborted) throw new Error('请求超时，请检查网络后重试')
     if (error instanceof TypeError) throw new Error('连接失败，请检查地址、HTTPS 与跨域配置')
     throw error

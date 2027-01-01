@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { checkInBulk, createPayment, preflightProject, queryPayment } from '../src/lib/mirror'
-import { BulkMismatch, importedCount, orderKeys, parseBulk, splitPurchase } from '../src/lib/bulk'
+import { BulkMismatch, importedCount, orderKeys, parseBulk, validQuantity } from '../src/lib/bulk'
 import { cdkCount, findCdkOrders } from '../src/lib/cdks'
 import { handleGateway } from '../src/edge/gateway'
 import { telemetryBody } from '../src/edge/telemetry'
@@ -25,14 +25,9 @@ const route = '/bridge/mirror/api/billing/order/batch/check_in'
 afterEach(() => vi.unstubAllGlobals())
 
 describe('官方批量接口', () => {
-  it('拆单不产生单张尾单', () => {
-    expect(splitPurchase(401)).toEqual([200, 199, 2])
-    expect(splitPurchase(1000)).toEqual([200, 200, 200, 200, 200])
-    for (let n = 2; n <= 1000; n++) {
-      const sizes = splitPurchase(n)
-      expect(sizes.reduce((sum, x) => sum + x, 0)).toBe(n)
-      expect(sizes.every(x => x >= 2 && x <= 200)).toBe(true)
-    }
+  it('每笔购买数量限制在 1–200 张', () => {
+    for (let n = 1; n <= 200; n++) expect(validQuantity(n)).toBe(true)
+    for (const n of [0, 1.5, 201, 1000, NaN, Infinity]) expect(validQuantity(n)).toBe(false)
   })
 
   it.each(['alipay', 'weixin'] as const)('渠道 %s 带真实来源、数量并校验总金额', async payment => {

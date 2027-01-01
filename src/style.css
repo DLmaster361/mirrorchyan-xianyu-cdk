@@ -879,22 +879,23 @@ h1 {
   margin-right: 5px;
 }
 
+.button.interrupt-button {
+  color: #ae3046;
+  border: 1px solid #edbdc5;
+  background: #fff4f5;
+}
+.button.interrupt-button:hover {
+  background: #ffe5e9;
+}
+.quantity-field input[aria-invalid="true"] {
+  border-color: #ae3046;
+}
+
 .order-button {
   width: 100%;
   padding: 13px;
   font-size: 12px;
   border-radius: 7px;
-}
-
-.secure-caption {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  font-size: 8px;
-  color: #b4b5c6;
-  margin-top: 13px;
-  line-height: 1.5;
 }
 
 .right-column {
@@ -1124,24 +1125,6 @@ h1 {
   padding: 1px;
 }
 
-.recent-panel {
-  margin-top: 26px;
-}
-
-.recent-panel>.panel-heading {
-  padding-top: 19px;
-  padding-bottom: 19px;
-  min-height: 62px;
-}
-
-.recent-panel .panel-heading h2 {
-  font-size: 12px;
-}
-
-.recent-panel .text-button {
-  font-size: 10px;
-}
-
 .recent-empty {
   padding: 26px 25px;
   display: flex;
@@ -1263,13 +1246,6 @@ h1 {
   margin-top: 7px;
 }
 
-.order-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: center;
-  margin-top: 5px;
-}
-
 .result-icon {
   width: 70px;
   height: 70px;
@@ -1338,7 +1314,7 @@ h1 {
   border-color: #f5e0e3;
 }
 
-.status-badge.paused {
+.status-badge.interrupted {
   color: #a7a6b4;
   background: #f4f4f7;
   border-color: #eaeaf0;
@@ -1355,23 +1331,6 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-.recent-list {
-  padding: 0 24px;
-}
-
-.recent-list>button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-  padding: 17px 0;
-}
-
-.recent-list>button+button {
-  border-top: 1px solid #f0f0f5;
-}
-
 .mini-ticket {
   width: 34px;
   height: 34px;
@@ -1381,33 +1340,6 @@ h1 {
   place-items: center;
   color: #ac99d0;
   flex-shrink: 0;
-}
-
-.recent-title {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.recent-title strong {
-  font-size: 11px;
-  font-weight: 500;
-  color: #8a849d;
-}
-
-.recent-title small {
-  font-size: 9px;
-  color: #b7b2c3;
-}
-
-.recent-amount {
-  margin-left: auto;
-  font-size: 12px;
-  color: #a298b6;
-}
-
-.recent-list>button>svg {
-  color: #c6bdd5;
 }
 
 .modal-backdrop {
@@ -1994,20 +1926,11 @@ input::placeholder {
   .panel-heading h2 {
     font-size: 14px;
   }
-  .secure-caption {
-    font-size: 9px;
-  }
   .right-column {
     gap: 16px;
   }
   .payment-active {
     padding: 25px;
-  }
-  .recent-list {
-    padding: 0 20px;
-  }
-  .recent-title small {
-    font-size: 8px;
   }
   .page-footer {
     font-size: 8px;
@@ -2229,48 +2152,12 @@ input::placeholder {
     height: 22px;
     font-size: 13px;
   }
-  .secure-caption {
-    font-size: 8px;
-  }
-  .recent-panel {
-    margin-top: 18px;
-  }
   .recent-empty {
     padding: 23px 18px;
   }
   .recent-empty p {
     font-size: 9px;
     line-height: 1.8;
-  }
-  .recent-list {
-    padding: 0 16px;
-  }
-  .recent-list>button {
-    gap: 8px;
-  }
-  .recent-title strong {
-    font-size: 10px;
-  }
-  .recent-title small {
-    font-size: 8px;
-    max-width: 142px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .recent-amount {
-    font-size: 10px;
-  }
-  .recent-list>button>.status-badge {
-    font-size: 8px;
-    padding: 3px 5px;
-  }
-  .recent-list>button>svg {
-    display: none;
-  }
-  .recent-list .mini-ticket {
-    height: 29px;
-    width: 29px;
   }
   .page-footer {
     font-size: 8px;
@@ -2500,10 +2387,6 @@ input::placeholder {
   font-size: 14px;
 }
 
-.secure-caption {
-  font-size: 12px;
-}
-
 .payment-empty h3,.payment-active h3 {
   font-size: 16px;
 }
@@ -2547,14 +2430,6 @@ input::placeholder {
   font-size: 12px;
 }
 
-.recent-panel .panel-heading h2 {
-  font-size: 14px;
-}
-
-.recent-panel .text-button {
-  font-size: 12px;
-}
-
 .recent-empty strong {
   font-size: 14px;
 }
@@ -2577,18 +2452,6 @@ input::placeholder {
 
 .cdk-box .text-button {
   font-size: 12px;
-}
-
-.recent-title strong {
-  font-size: 14px;
-}
-
-.recent-title small {
-  font-size: 12px;
-}
-
-.recent-amount {
-  font-size: 14px;
 }
 
 .settings-intro {
@@ -2772,14 +2635,6 @@ input::placeholder {
   .payment-empty {
     min-height: 330px;
   }
-  .secure-caption {
-    align-items: flex-start;
-    text-align: center;
-    font-size: 11px;
-  }
-  .secure-caption svg {
-    margin-top: 3px;
-  }
   .source-link {
     font-size: 11px;
   }
@@ -2912,9 +2767,6 @@ input::placeholder {
   .field-heading .text-button {
     font-size: 11px;
   }
-  .secure-caption {
-    font-size: 10px;
-  }
   .step strong {
     font-size: 13px;
   }
@@ -2940,22 +2792,6 @@ input::placeholder {
     font-size: 12px;
   }
   .rid-card small {
-    font-size: 11px;
-  }
-  .recent-title strong {
-    font-size: 12px;
-  }
-  .recent-title small {
-    font-size: 10px;
-    max-width: 135px;
-  }
-  .recent-list>button>.status-badge {
-    font-size: 10px;
-  }
-  .recent-amount {
-    font-size: 12px;
-  }
-  .recent-panel .text-button {
     font-size: 11px;
   }
   .page-footer {
@@ -3014,7 +2850,7 @@ input::placeholder {
   }
 }
 
-.repeat-field {
+.quantity-field {
   margin-top: 24px;
 }
 
@@ -3187,44 +3023,9 @@ input::placeholder {
   }
 }
 
-.repeat-field input {
+.quantity-field input {
   max-width: 150px;
   font-size: 16px;
-}
-
-.batch-progress {
-  margin-top: 20px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: #faf9fd;
-}
-
-.batch-progress-heading {
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 14px;
-}
-
-.batch-progress-heading span,.batch-progress p {
-  color: #7e7891;
-  font-size: 12px;
-}
-
-.batch-progress progress {
-  display: block;
-  width: 100%;
-  height: 8px;
-  margin: 14px 0;
-  accent-color: var(--purple);
-}
-
-.batch-actions {
-  display: flex;
-  gap: 16px;
-  margin-top: 14px;
 }
 
 .purchase-panel .plan-option {

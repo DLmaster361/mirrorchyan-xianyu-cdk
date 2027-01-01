@@ -91,6 +91,7 @@ export class XianyuClient {
     const keys = bulk ? indexes.map(i => bulk.items[i].cdk) : [order.cdk!]
     const entries = await Promise.all(keys.map(async cdk => ({ cdk, fingerprint: await cdkFingerprint(cdk) })))
     const orderId = bulk ? await cdkFingerprint(order.id) : order.id
+    signal?.throwIfAborted()
     const card = await this.card(order.snapshot.cardId, signal)
     const markers = card.mirrorchyan_imports ?? {}
     const missing = entries.filter(({ fingerprint }) => !markers[fingerprint])
@@ -102,6 +103,7 @@ export class XianyuClient {
     if ((latest.data_content || '') !== (card.data_content || '') || JSON.stringify(latest.mirrorchyan_imports ?? {}) !== JSON.stringify(markers)) {
       throw new Error('卡券库存刚刚发生变化，本次未写入，请重试')
     }
+    signal?.throwIfAborted()
     const receipt: ImportReceipt = { orderId, rows: order.snapshot.kind === 'temporary' ? 5 : 1, kind: order.snapshot.kind, at: new Date().toISOString() }
     const receipts = { ...markers }
     for (const { fingerprint } of missing) receipts[fingerprint] = receipt

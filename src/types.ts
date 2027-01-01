@@ -1,7 +1,7 @@
 export type PlanKey = 'monthly' | 'quarterly' | 'annual'
 export type CardKind = 'temporary' | 'exclusive'
 export type Payment = 'alipay' | 'weixin'
-export type Phase = 'waiting' | 'issuing' | 'paid' | 'redeeming' | 'attributing' | 'importing' | 'done' | 'error' | 'paused'
+export type Phase = 'waiting' | 'issuing' | 'paid' | 'redeeming' | 'attributing' | 'importing' | 'done' | 'error' | 'interrupted'
 
 export interface Settings {
   xianyuUrl: string
@@ -60,13 +60,6 @@ export interface Snapshot {
   payment: Payment
 }
 
-export interface Batch {
-  id: string
-  total: number
-  snapshot: Snapshot
-  status: 'running' | 'paused' | 'done' | 'stopped'
-}
-
 export interface BulkItem {
   cdk: string
   expiresAt: string
@@ -76,7 +69,6 @@ export interface BulkItem {
 
 export interface Order {
   id: string
-  batchId?: string
   createdAt: string
   amount: number // Official order amount, in fen (100 fen = 1 yuan).
   title: string
@@ -108,7 +100,7 @@ export const PLAN_LABELS: Record<PlanKey, string> = { monthly: '月卡', quarter
 export const KIND_LABELS: Record<CardKind, string> = { temporary: '临时', exclusive: '独享' }
 export const PHASE_LABELS: Record<Phase, string> = {
   waiting: '等待付款', issuing: '发码中', paid: '已付款', redeeming: '首次下载中', attributing: '确认分成中', importing: '录入卡券中',
-  done: '已完成', error: '需要处理', paused: '已暂停',
+  done: '已完成', error: '需要处理', interrupted: '已中断',
 }
 export const MIB = 1024 * 1024
 export const targetKey = (plan: PlanKey, kind: CardKind) => `${plan}:${kind}`

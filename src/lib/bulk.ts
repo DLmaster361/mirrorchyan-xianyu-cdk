@@ -1,14 +1,9 @@
 import type { BulkItem, Order } from '../types'
 
-export function splitPurchase(total: number): number[] {
-  if (!Number.isInteger(total) || total < 1 || total > 1000) return []
-  const counts: number[] = []
-  while (total > 200) {
-    const size = total === 201 ? 199 : 200
-    counts.push(size)
-    total -= size
-  }
-  return [...counts, total]
+export const MAX_PURCHASE = 200
+
+export function validQuantity(count: number) {
+  return Number.isInteger(count) && count >= 1 && count <= MAX_PURCHASE
 }
 
 export function unavailable(item: BulkItem, now = Date.now()) {
@@ -47,7 +42,7 @@ export function parseBulk(data: Record<string, unknown>, id: string, count: numb
     const cdk = typeof item?.cdk === 'string' ? item.cdk.trim() : ''
     if (!cdk || /[\r\n]/.test(cdk) || seen.has(cdk) || typeof item.blocked !== 'boolean'
       || !Number.isFinite(item.transferred) || typeof item.expired_at !== 'string') {
-      throw new BulkMismatch('批量 CDK 重复或状态不完整，已暂停处理')
+      throw new BulkMismatch('批量 CDK 重复或状态不完整，已停止处理')
     }
     seen.add(cdk)
     return { cdk, expiresAt: item.expired_at, blocked: item.blocked, transferred: item.transferred < 0 }

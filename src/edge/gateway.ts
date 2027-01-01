@@ -144,7 +144,7 @@ async function redeemDownload(request: Request, fetcher: Fetcher): Promise<Respo
     })
   } catch (error) {
     const known = error instanceof Error && /可信域名|下载跳转|下载数据块/.test(error.message) ? error.message : ''
-    return downloadFailure(stage, known || (request.signal?.aborted ? '操作已暂停' : timedOut ? '连接超时，请继续处理当前订单' : '连接失败或数据中断，请继续处理当前订单'))
+    return downloadFailure(stage, known || (request.signal?.aborted ? '操作已中断' : timedOut ? '连接超时，请在本地订单中重试' : '连接失败或数据中断，请在本地订单中重试'))
   } finally {
     cleanup()
     abort()
