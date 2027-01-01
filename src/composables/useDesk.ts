@@ -33,11 +33,7 @@ export function useDesk() {
   const kind = ref<CardKind>(pending?.snapshot.kind ?? 'temporary')
   const payment = ref<Payment>(pending?.snapshot.payment ?? 'alipay')
   const repeatCount = ref(batch.value?.total || 1)
-  const bulkMode = ref(!pending || pending.total === 1 || !!pending.confirmedRid)
-  const confirmRid = ref('')
-  const wantsBulk = computed(() => bulkMode.value && repeatCount.value > 1)
   const chunks = computed(() => splitPurchase(repeatCount.value))
-  watch(() => settings.rid, () => { confirmRid.value = '' }, { flush: 'sync' })
   const pendingOrder = pending && orders.value.find(o => o.batchId === pending.id && !isComplete(o))
   const selectedOrderId = ref(pendingOrder?.id || orders.value[0]?.id || '')
   const busy = ref(false)
@@ -158,7 +154,7 @@ export function useDesk() {
   function snapshot(): Snapshot {
     if (configError.value) throw new Error(configError.value)
     const card = selectedCard.value
-    if (!/^[\w-]{1,120}$/.test(settings.rid.trim())) throw new Error('请填写有效的核销 RID')
+    if (!/^[\w-]{1,120}$/.test(settings.rid.trim())) throw new Error('请填写有效的资源 RID')
     if (!Number.isInteger(settings.downloadMiB) || settings.downloadMiB < 1 || settings.downloadMiB > 5) throw new Error('首次下载长度必须为 1–5 MiB')
     return {
       localOnly: localOnly.value,
@@ -186,10 +182,7 @@ export function useDesk() {
     try {
       if (!Number.isInteger(repeatCount.value) || repeatCount.value < 1 || repeatCount.value > 1000) throw new Error('购买数量必须为 1–1000 的整数')
       const capture = snapshot()
-      const confirmedRid = wantsBulk.value ? confirmRid.value.trim() : undefined
-      if (wantsBulk.value && confirmedRid !== capture.rid) throw new Error('请再次输入本批次的分成 RID')
-      batch.value = { id: crypto.randomUUID(), total: repeatCount.value, snapshot: capture, confirmedRid, status: 'running' }
-      confirmRid.value = ''
+      batch.value = { id: crypto.randomUUID(), total: repeatCount.value, snapshot: capture, status: 'running' }
       save()
       await createNextOrder()
     } catch (error) { fail(undefined, error) }
@@ -231,18 +224,17 @@ export function useDesk() {
           }
         }
         save()
-        const count = task.confirmedRid ? splitPurchase(task.total - batchCompleted.value)[0] : 1
-        if (task.confirmedRid) {
-          if (!count || count < 2 || task.confirmedRid !== capture.rid) throw new Error('批量任务数量或分成 RID 不一致')
-          await preflightProject(capture.rid, signal)
-        } else await preflightResource(capture, signal)
+        const [count] = splitPurchase(task.total - batchCompleted.value)
+        if (!count) throw new Error('剩余购买数量无效')
+        if (count > 1) await preflightProject(capture.rid, signal)
+        else await preflightResource(capture, signal)
         const detail = await loadPlan(`gametools_${capture.plan}`, signal)
         signal.throwIfAborted()
         const result = await createPayment(detail, capture.payment, signal, count)
         if (orders.value.some(o => o.id === result.custom_order_id)) throw new Error('官方返回了已有订单号，已暂停以避免重复付款')
         created = reactive<Order>({
           id: result.custom_order_id, batchId: task.id, createdAt: new Date().toISOString(), amount: Number(result.amount),
-          bulk: task.confirmedRid ? { count, confirmedRid: task.confirmedRid, items: [] } : undefined,
+          bulk: count > 1 ? { count, items: [] } : undefined,
           title: result.title || detail.title, payUrl: result.pay_url || '',
           phase: task.status === 'running' && !signal.aborted ? 'waiting' : 'paused', snapshot: capture, events: [],
         })
@@ -319,8 +311,8 @@ export function useDesk() {
 
   async function attributeBulk(order: Order, signal: AbortSignal) {
     const bulk = order.bulk!
-    if (bulk.items.length !== bulk.count || !order.paidAt || bulk.confirmedRid !== order.snapshot.rid) {
-      throw new Error('批量发码或分成 RID 尚未确认')
+    if (bulk.items.length !== bulk.count || !order.paidAt) {
+      throw new Error('批量订单尚未付款或发码未完成')
     }
     if (!usableIndexes(order).length) throw new Error('本批没有可用的 CDK，请核对官方订单')
     if (bulk.attributedAt) return
@@ -330,7 +322,7 @@ export function useDesk() {
     }
     order.phase = 'attributing'
     bulk.submittedAt = Date.now()
-    record(order, `提交本批分成归属至 ${bulk.confirmedRid}`)
+    record(order, `提交本批分成归属至 ${order.snapshot.rid}`)
     await checkInBulk(order, signal)
     bulk.attributedAt = new Date().toISOString()
     record(order, '官方已确认分成处理完成')
@@ -465,7 +457,7 @@ export function useDesk() {
 
   return {
     settings, orders, cards, plans, plan, kind, payment, active, target, selectedPlan, selectedCard,
-    repeatCount, bulkMode, wantsBulk, chunks, confirmRid, batch, batchCompleted, batchSkipped, batchRunning, batchPending, workflowLocked, localOnly,
+    repeatCount, chunks, batch, batchCompleted, batchSkipped, batchRunning, batchPending, workflowLocked, localOnly,
     configError, configReady, paymentRefreshVersion,
     busy, connecting, connected, connectionError, connectionLabel, plansLoading, progress, notice, storageError,
     refreshPlans, connect, disconnect, startOrder, pause, resume, selectOrder, resumeBatch, stopBatch,

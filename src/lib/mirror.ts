@@ -63,14 +63,15 @@ export async function preflightProject(rid: string, signal?: AbortSignal) {
 
 export async function checkInBulk(order: Order, signal?: AbortSignal) {
   const bulk = order.bulk
-  if (!bulk || !order.paidAt || bulk.count < 2 || bulk.items.length !== bulk.count || bulk.confirmedRid !== order.snapshot.rid) {
-    throw new Error('批量订单或分成 RID 尚未确认')
+  const { rid } = order.snapshot
+  if (!bulk || !order.paidAt || bulk.count < 2 || bulk.items.length !== bulk.count || !/^[\w-]{1,120}$/.test(rid)) {
+    throw new Error('批量订单未就绪或资源 RID 无效')
   }
   const url = previewRequestUrl(`${base}/api/billing/order/batch/check_in`)
   const response = await fetch(url, {
     method: 'POST', signal: AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]),
     headers: { 'Content-Type': 'application/json' }, cache: 'no-store', credentials: 'same-origin', referrerPolicy: 'no-referrer',
-    body: JSON.stringify({ custom_order_id: order.id, rid: order.snapshot.rid, confirm_rid: bulk.confirmedRid }),
+    body: JSON.stringify({ custom_order_id: order.id, rid, confirm_rid: rid }),
   }).catch(() => { throw new Error('分成提交结果未确认，请稍后继续处理原订单') })
   const result = await response.json().catch(() => null)
   if (response.ok && result?.ec === 200 && result.completed === true) return

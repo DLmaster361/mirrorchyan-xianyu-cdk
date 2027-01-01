@@ -62,8 +62,6 @@ export interface Snapshot {
 
 export interface Batch {
   id: string
-  // Absent for older tasks that must continue one order at a time.
-  confirmedRid?: string
   total: number
   snapshot: Snapshot
   status: 'running' | 'paused' | 'done' | 'stopped'
@@ -87,7 +85,6 @@ export interface Order {
   snapshot: Snapshot
   bulk?: {
     count: number
-    confirmedRid: string
     items: BulkItem[]
     submittedAt?: number
     attributedAt?: string

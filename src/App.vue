@@ -21,7 +21,7 @@ const desk = useDesk()
 const {
   settings, orders, cards, plan, kind, payment, active, selectedPlan,
   busy, connecting, connected, connectionError, connectionLabel, plansLoading, progress, notice, storageError,
-  repeatCount, bulkMode, wantsBulk, chunks, confirmRid, batch, batchCompleted, batchSkipped, batchRunning, batchPending, workflowLocked, localOnly,
+  repeatCount, chunks, batch, batchCompleted, batchSkipped, batchRunning, batchPending, workflowLocked, localOnly,
   configError, configReady, paymentRefreshVersion,
 } = desk
 const { tab, navigate } = useDeskNavigation(configReady)
@@ -37,8 +37,7 @@ const importedRows = computed(() => orders.value.reduce((total, order) =>
   total + importedCount(order) * (order.snapshot.kind === 'temporary' ? 5 : 1), 0))
 const activeKeys = computed(() => active.value ? orderKeys(active.value) : [])
 const canOrder = computed(() => configReady.value && !!selectedPlan.value && !busy.value && !connecting.value
-  && !batchPending.value && !storageError.value && chunks.value.length > 0
-  && (!wantsBulk.value || confirmRid.value.trim() === settings.rid.trim()))
+  && !batchPending.value && !storageError.value && chunks.value.length > 0)
 const estimatedTotal = computed(() => {
   const price = Number(selectedPlan.value?.price)
   return Number.isFinite(price) && Number.isInteger(repeatCount.value) && repeatCount.value > 0 ? (price * repeatCount.value).toFixed(2) : '—'
@@ -48,7 +47,7 @@ const stages = computed(() => {
   const saveOnly = order ? order.snapshot.localOnly || (isComplete(order) && !order.importedAt) : localOnly.value
   return [
     { label: '扫码付款', detail: order?.paidAt ? '官方已确认付款' : '等待支付平台确认', icon: CreditCard, done: !!order?.paidAt, current: order?.phase === 'waiting' },
-    ...(order?.bulk || (!order && wantsBulk.value) ? [
+    ...(order?.bulk || (!order && chunks.value[0] > 1) ? [
       { label: '批量发码', detail: `已发放 ${order?.bulk?.items.length ?? 0} / ${order?.bulk?.count ?? chunks.value[0] ?? 0} 张`, icon: KeyRound,
         done: !!order?.bulk && order.bulk.items.length === order.bulk.count, current: order?.phase === 'issuing' },
       { label: '分成归属', detail: (order?.bulk?.attributedAt ? '已处理 · ' : '') + (order?.snapshot.rid ?? settings.rid), icon: ShieldCheck,
@@ -130,28 +129,15 @@ onMounted(() => { void desk.refreshPlans() })
                 <label class="field-label">支付方式</label><div class="payment-options"><button :disabled="workflowLocked || batchPending" :class="{ selected: payment === 'alipay' }" :aria-pressed="payment === 'alipay'" @click="payment = 'alipay'"><span class="pay-symbol alipay">支</span>支付宝<span class="choice-check"><Check v-if="payment === 'alipay'" :size="13" /></span></button><button :disabled="workflowLocked || batchPending" :class="{ selected: payment === 'weixin' }" :aria-pressed="payment === 'weixin'" @click="payment = 'weixin'"><span class="pay-symbol weixin">微</span>微信支付<span class="choice-check"><Check v-if="payment === 'weixin'" :size="13" /></span></button></div>
 
                 <div class="repeat-field"><label for="repeat-count" class="field-label">购买数量<span>1–1000 张</span></label><input id="repeat-count" v-model.number="repeatCount" type="number" min="1" max="1000" step="1" :disabled="workflowLocked || batchPending" /></div>
-                <template v-if="repeatCount > 1">
-                  <div class="payment-options purchase-mode" role="group" aria-label="下单方式">
-                    <button :disabled="workflowLocked || batchPending" :class="{ selected: bulkMode }" :aria-pressed="bulkMode" @click="bulkMode = true">批量购买</button>
-                    <button :disabled="workflowLocked || batchPending" :class="{ selected: !bulkMode }" :aria-pressed="!bulkMode" @click="bulkMode = false">逐张购买</button>
-                  </div>
-                  <template v-if="wantsBulk && !batchPending">
-                    <label for="confirm-rid" class="field-label">确认分成 RID <span>提交后不可更改</span></label>
-                    <p class="attribution-rid">{{ settings.rid.trim() }}</p>
-                    <input id="confirm-rid" v-model="confirmRid" :disabled="workflowLocked" autocomplete="off" spellcheck="false" placeholder="请再次输入上方 RID" />
-                    <p v-if="confirmRid && confirmRid.trim() !== settings.rid.trim()" class="inline-error">两次输入的 RID 不一致</p>
-                    <p class="field-help">付款后自动提交分成，已有归属的 CDK 保持原归属。</p>
-                  </template>
-                </template>
                 <div class="order-summary"><div><span>预计合计</span><strong>{{ PLAN_LABELS[plan] }}<template v-if="connected"> · {{ KIND_LABELS[kind] }}</template> × {{ repeatCount || '—' }}</strong></div><div class="total-price"><small>¥</small>{{ estimatedTotal }}</div></div>
                 <button class="button primary order-button" :disabled="!canOrder" @click="desk.startOrder"><LoaderCircle v-if="busy" :size="18" class="spin" /><QrCode v-else :size="18" />{{ batchRunning ? '补货中' : '开始补货' }}</button>
-                <p v-if="repeatCount > 1 && chunks.length" class="secure-caption">
-                  {{ wantsBulk ? (chunks.length === 1 ? '合并为 1 笔付款' : `分 ${chunks.length} 笔付款，每笔张数为 ${chunks.join('、')}`) : `逐张扫码，共 ${repeatCount} 笔` }}
+                <p v-if="!batchPending && chunks[0] > 1" class="secure-caption">
+                  {{ chunks.length === 1 ? '合并为 1 笔付款' : '分 ' + chunks.length + ' 笔付款，每笔张数为 ' + chunks.join('、') }}
                 </p>
                 <div v-if="batch" class="batch-progress" role="status" aria-live="polite">
                   <div class="batch-progress-heading"><strong>{{ batch.status === 'done' ? '补货完成' : batch.status === 'stopped' ? '补货已结束' : batchRunning ? '补货中' : '补货已暂停' }}</strong><span>已处理 {{ batchCompleted }} / {{ batch.total }} 张</span></div>
                   <progress :value="batchCompleted" :max="batch.total" aria-label="补货进度"></progress>
-                  <p>{{ PLAN_LABELS[batch.snapshot.plan] }}<template v-if="!batch.snapshot.localOnly"> · {{ KIND_LABELS[batch.snapshot.kind] }}</template> · {{ batch.snapshot.localOnly ? '仅保存 CDK' : batch.snapshot.cardName }}<template v-if="batch.confirmedRid"> · 分成 RID {{ batch.confirmedRid }}</template></p>
+                  <p>{{ PLAN_LABELS[batch.snapshot.plan] }}<template v-if="!batch.snapshot.localOnly"> · {{ KIND_LABELS[batch.snapshot.kind] }}</template> · {{ batch.snapshot.localOnly ? '仅保存 CDK' : batch.snapshot.cardName }} · RID {{ batch.snapshot.rid }}</p>
                   <p v-if="batchSkipped" class="inline-error">已跳过 {{ batchSkipped }} 张不可用 CDK</p>
                   <div v-if="batchPending" class="batch-actions">
                     <button v-if="batchRunning" class="button secondary small" @click="desk.pause"><Pause :size="14" />暂停补货</button>

@@ -29,6 +29,14 @@ export function readSettings(): Settings {
   return result
 }
 
+// Previous releases stored an extra RID for bulk checkout. Keep only the original snapshot.
+function normalizeStoredRid(record: object, rid: string) {
+  if ('confirmedRid' in record) {
+    if (record.confirmedRid !== rid) throw new Error('本地订单的资源 RID 不一致，请核对原始记录')
+    delete record.confirmedRid
+  }
+}
+
 export function readOrders(): Order[] {
   const raw = localStorage.getItem(ORDERS_KEY)
   if (!raw) return []
@@ -39,8 +47,10 @@ export function readOrders(): Order[] {
   for (const order of parsed as Order[]) {
     const bulk = order.bulk
     if (!bulk) continue
+    if (typeof bulk !== 'object') throw new Error('本地批量订单格式无效')
+    normalizeStoredRid(bulk, order.snapshot.rid)
     if (!Number.isInteger(bulk.count) || bulk.count < 2 || bulk.count > 200
-      || !bulk.confirmedRid || bulk.confirmedRid !== order.snapshot.rid || !Array.isArray(bulk.items)
+      || typeof order.snapshot.rid !== 'string' || !/^[\w-]{1,120}$/.test(order.snapshot.rid) || !Array.isArray(bulk.items)
       || bulk.items.length > bulk.count || bulk.items.some(item => !item || typeof item.cdk !== 'string'
         || typeof item.expiresAt !== 'string' || typeof item.blocked !== 'boolean' || typeof item.transferred !== 'boolean')
       || (bulk.submittedAt !== undefined && !Number.isFinite(bulk.submittedAt))
@@ -71,12 +81,12 @@ export function readBatch(): Batch | null {
     || !parsed.snapshot || typeof parsed.snapshot.xianyuUrl !== 'string'
     || !Number.isInteger(parsed.snapshot.cardId) || parsed.snapshot.cardId < (parsed.snapshot.localOnly ? 0 : 1)
     || typeof parsed.snapshot.rid !== 'string'
-    || (parsed.confirmedRid !== undefined && (!parsed.confirmedRid || parsed.confirmedRid !== parsed.snapshot.rid || parsed.total < 2))
     || !['monthly', 'quarterly', 'annual'].includes(parsed.snapshot.plan)
     || !['temporary', 'exclusive'].includes(parsed.snapshot.kind)
     || !['alipay', 'weixin'].includes(parsed.snapshot.payment)) {
     throw new Error('本地补货任务格式无效，请保留原始数据后处理')
   }
+  normalizeStoredRid(parsed, parsed.snapshot.rid)
   if (parsed.status === 'running') parsed.status = 'paused'
   return parsed
 }

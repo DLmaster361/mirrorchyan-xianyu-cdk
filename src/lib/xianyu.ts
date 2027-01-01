@@ -84,7 +84,7 @@ export class XianyuClient {
   async importCdk(order: Order, signal?: AbortSignal, indexes = usableIndexes(order)): Promise<'inserted' | 'existing'> {
     const bulk = order.bulk
     if (bulk) {
-      if (!bulk.attributedAt || !order.paidAt || bulk.confirmedRid !== order.snapshot.rid || bulk.items.length !== bulk.count
+      if (!bulk.attributedAt || !order.paidAt || bulk.items.length !== bulk.count
         || !indexes.length || indexes.join() !== usableIndexes(order).join()) throw new Error('批量分成未完成或可用 CDK 有变，请重新核对')
     } else if (!order.cdk || !order.redeemedAt) throw new Error('付款与首次下载完成后才能录入')
     if (normalizeBase(order.snapshot.xianyuUrl) !== normalizeBase(this.settings.xianyuUrl)) throw new Error('请连接此订单创建时使用的闲鱼系统地址后重试')

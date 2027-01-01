@@ -40,7 +40,7 @@ function connect() { emit('connect', username.value, password.value); password.v
           <div><label for="channel" class="field-label">更新通道</label><select id="channel" v-model="settings.channel"><option value="stable">stable · 正式版</option><option value="beta">beta · 测试版</option><option value="alpha">alpha · 开发版</option></select></div>
           <div><label for="download-size" class="field-label">首次下载长度</label><select id="download-size" v-model.number="settings.downloadMiB"><option v-for="size in 5" :key="size" :value="size">{{ size }} MiB</option></select></div>
         </div>
-        <p class="field-help">批量购买只使用 RID。单张购买按发布配置填写 OS 和 Arch，不区分平台时留空。</p>
+        <p class="field-help">批量购买时，分成自动归属至此 RID，提交后不可更改。单张购买按发布配置填写 OS 和 Arch，不区分平台时留空。</p>
         </fieldset></div>
       </section>
       <section class="panel settings-card">

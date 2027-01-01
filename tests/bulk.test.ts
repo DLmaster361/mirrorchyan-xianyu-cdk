@@ -17,7 +17,7 @@ const order: Order = {
   payUrl: '', events: [], phase: 'paid',
   snapshot: { localOnly: true, xianyuUrl: '', cardId: 0, cardName: '', rid: 'Demo', os: '', arch: '',
     channel: 'stable', downloadMiB: 2, plan: 'monthly', kind: 'temporary', payment: 'alipay' },
-  bulk: { count: 2, confirmedRid: 'Demo', items: parseBulk(invoice, 'TEST', 2) },
+  bulk: { count: 2, items: parseBulk(invoice, 'TEST', 2) },
 }
 const payload = { custom_order_id: 'TEST', rid: 'Demo', confirm_rid: 'Demo' }
 const route = '/bridge/mirror/api/billing/order/batch/check_in'
@@ -87,7 +87,7 @@ describe('官方批量接口', () => {
     }
   })
 
-  it('分成仅发送订单号和两次 RID，要求 HTTP、ec 与 completed 同时成功', async () => {
+  it('分成请求中两个 RID 参数均取订单的资源 RID，要求 HTTP、ec 与 completed 同时成功', async () => {
     const fetcher = vi.fn<typeof fetch>()
     vi.stubGlobal('fetch', fetcher)
     fetcher.mockResolvedValueOnce(Response.json({ ec: 200, completed: true }))

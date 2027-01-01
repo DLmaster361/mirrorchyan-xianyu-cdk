@@ -178,7 +178,7 @@ describe('批量订单追加库存', () => {
     return {
       ...order, paidAt: order.createdAt, cdk: undefined, redeemedAt: undefined,
       bulk: {
-        count: 5, confirmedRid: order.snapshot.rid, attributedAt: order.createdAt,
+        count: 5, attributedAt: order.createdAt,
         items: ['A', 'B', 'C', 'D', 'E'].map(cdk => ({
           cdk, blocked: cdk === 'C', transferred: cdk === 'D',
           expiresAt: cdk === 'E' ? '2001-01-01T00:00:00Z' : '2099-01-01T00:00:00Z',

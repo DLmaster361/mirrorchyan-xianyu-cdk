@@ -43,6 +43,12 @@ async function readyDesk() {
   return desk
 }
 
+const issued = (count: number, prefix = 'key') => ({
+  items: Array.from({ length: count }, (_, i) => ({
+    cdk: prefix + i, expiresAt: '2099-01-01T00:00:00Z', blocked: false, transferred: false,
+  })),
+})
+
 beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers()
@@ -56,9 +62,11 @@ beforeEach(() => {
   mocks.loadPlans.mockResolvedValue([{ plan_id: 'gametools_monthly', title: '月卡', price: '6.9' }])
   mocks.loadPlan.mockResolvedValue({ title: '月卡', price: '6.9', alipay_id: 'alipay_monthly', weixin_id: 'weixin_monthly' })
   let orderNumber = 0
-  mocks.createPayment.mockImplementation(async () => ({ custom_order_id: `order-${++orderNumber}`, pay_url: `https://pay.example.com/code-${orderNumber}`, amount: 690, title: '月卡' }))
+  mocks.createPayment.mockImplementation(async (_plan, _payment, _signal, count = 1) => ({ custom_order_id: `order-${++orderNumber}`, pay_url: `https://pay.example.com/code-${orderNumber}`, amount: 690 * count, title: '月卡' }))
   mocks.preflightResource.mockResolvedValue(undefined)
-  mocks.queryPayment.mockResolvedValue({ cdk: 'abcdefghijklmnopqrstuvwx', expiresAt: '2027-01-07T00:00:00Z' })
+  mocks.queryPayment.mockImplementation(async (id: string, _signal: AbortSignal, count = 1) => count > 1
+    ? issued(count, id + '-')
+    : { cdk: 'abcdefghijklmnopqrstuvwx', expiresAt: '2027-01-07T00:00:00Z' })
   mocks.redeem.mockResolvedValue(2 * MIB)
   mocks.importCdk.mockResolvedValue('inserted')
 })
@@ -189,13 +197,12 @@ describe('指定次数循环补货', () => {
 
   it('每单入库后才创建下一单，达到次数后停止', async () => {
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 3
+    desk.repeatCount.value = 600
     await desk.startOrder()
     expect(mocks.createPayment).toHaveBeenCalledTimes(1)
     for (let completed = 1; completed <= 3; completed++) {
       await vi.advanceTimersByTimeAsync(2000)
-      expect(desk.batchCompleted.value).toBe(completed)
+      expect(desk.batchCompleted.value).toBe(completed * 200)
       expect(mocks.createPayment).toHaveBeenCalledTimes(Math.min(completed + 1, 3))
     }
     expect(desk.batch.value?.status).toBe('done')
@@ -205,13 +212,12 @@ describe('指定次数循环补货', () => {
     expect(mocks.importCdk.mock.invocationCallOrder[1]).toBeLessThan(mocks.createPayment.mock.invocationCallOrder[2])
     await vi.advanceTimersByTimeAsync(10_000)
     expect(mocks.createPayment).toHaveBeenCalledTimes(3)
-    expect(JSON.parse(stored.get(BATCH_KEY)!)).toMatchObject({ total: 3, status: 'done' })
+    expect(JSON.parse(stored.get(BATCH_KEY)!)).toMatchObject({ total: 600, status: 'done' })
   })
 
   it('循环中的后续订单固定使用开始时的选项', async () => {
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
+    desk.repeatCount.value = 400
     await desk.startOrder()
     desk.settings.rid = 'Other'
     desk.target.value = '99'
@@ -227,28 +233,27 @@ describe('指定次数循环补货', () => {
   it('第二单入库失败会暂停，恢复该单后继续剩余次数', async () => {
     mocks.importCdk.mockResolvedValueOnce('inserted').mockRejectedValueOnce(new Error('写入失败')).mockResolvedValue('inserted')
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 3
+    desk.repeatCount.value = 600
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(4000)
     expect(desk.batch.value?.status).toBe('paused')
-    expect(desk.batchCompleted.value).toBe(1)
+    expect(desk.batchCompleted.value).toBe(200)
     expect(desk.active.value?.id).toBe('order-2')
     expect(mocks.createPayment).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(6000)
     expect(mocks.createPayment).toHaveBeenCalledTimes(2)
     await desk.resumeBatch()
-    expect(desk.batchCompleted.value).toBe(2)
+    expect(desk.batchCompleted.value).toBe(400)
     expect(desk.active.value?.id).toBe('order-3')
     await vi.advanceTimersByTimeAsync(2000)
     expect(desk.batch.value?.status).toBe('done')
-    expect(mocks.redeem).toHaveBeenCalledTimes(3)
+    expect(mocks.checkInBulk).toHaveBeenCalledTimes(3)
+    expect(mocks.redeem).not.toHaveBeenCalled()
   })
 
   it('等待付款时暂停与恢复不会重建已有订单', async () => {
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
+    desk.repeatCount.value = 400
     await desk.startOrder()
     desk.pause()
     expect(desk.batch.value?.status).toBe('paused')
@@ -256,7 +261,7 @@ describe('指定次数循环补货', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(mocks.queryPayment).not.toHaveBeenCalled()
     await desk.resumeBatch()
-    expect(desk.batchCompleted.value).toBe(1)
+    expect(desk.batchCompleted.value).toBe(200)
     expect(desk.active.value?.id).toBe('order-2')
     expect(mocks.createPayment).toHaveBeenCalledTimes(2)
   })
@@ -265,8 +270,7 @@ describe('指定次数循环补货', () => {
     let finishImport!: (result: string) => void
     mocks.importCdk.mockImplementationOnce(() => new Promise(resolve => { finishImport = resolve }))
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
+    desk.repeatCount.value = 400
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(2000)
     expect(desk.active.value?.phase).toBe('importing')
@@ -274,7 +278,7 @@ describe('指定次数循环补货', () => {
     finishImport('inserted')
     await vi.advanceTimersByTimeAsync(0)
     expect(desk.batch.value?.status).toBe('paused')
-    expect(desk.batchCompleted.value).toBe(1)
+    expect(desk.batchCompleted.value).toBe(200)
     expect(mocks.createPayment).toHaveBeenCalledTimes(1)
     await desk.resumeBatch()
     expect(desk.active.value?.id).toBe('order-2')
@@ -285,8 +289,6 @@ describe('指定次数循环补货', () => {
     let finishCreate!: (value: object) => void
     mocks.createPayment.mockImplementationOnce(() => new Promise(resolve => { finishCreate = resolve }))
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
     const pending = desk.startOrder()
     await vi.advanceTimersByTimeAsync(0)
     desk.pause()
@@ -301,13 +303,12 @@ describe('指定次数循环补货', () => {
   })
 
   it('后续订单预检失败时暂停，恢复后只创建尚未创建的订单', async () => {
-    mocks.preflightResource.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('资源不可用')).mockResolvedValue(undefined)
+    mocks.preflightProject.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('项目不可用')).mockResolvedValue(undefined)
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
+    desk.repeatCount.value = 400
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(2000)
-    expect(desk.batchCompleted.value).toBe(1)
+    expect(desk.batchCompleted.value).toBe(200)
     expect(desk.batch.value?.status).toBe('paused')
     expect(mocks.createPayment).toHaveBeenCalledTimes(1)
     await desk.resumeBatch()
@@ -318,17 +319,15 @@ describe('指定次数循环补货', () => {
   it('刷新后保留次数与进度，手动恢复后完成剩余订单', async () => {
     const original = await readyDesk()
     original.payment.value = 'weixin'
-    original.bulkMode.value = false
-    original.repeatCount.value = 3
+    original.repeatCount.value = 600
     await original.startOrder()
     await vi.advanceTimersByTimeAsync(2000)
     unmount?.()
     const restored = await readyDesk()
     expect(restored.batch.value?.status).toBe('paused')
-    expect(restored.batchCompleted.value).toBe(1)
-    expect(restored.repeatCount.value).toBe(3)
+    expect(restored.batchCompleted.value).toBe(200)
+    expect(restored.repeatCount.value).toBe(600)
     expect(restored.payment.value).toBe('weixin')
-    expect(restored.bulkMode.value).toBe(false)
     expect(restored.active.value?.phase).toBe('paused')
     await vi.advanceTimersByTimeAsync(10_000)
     expect(mocks.createPayment).toHaveBeenCalledTimes(2)
@@ -342,8 +341,7 @@ describe('指定次数循环补货', () => {
 
   it('结束循环后恢复旧订单不会继续旧循环', async () => {
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 3
+    desk.repeatCount.value = 600
     await desk.startOrder()
     desk.stopBatch()
     expect(desk.batch.value?.status).toBe('stopped')
@@ -365,20 +363,18 @@ describe('指定次数循环补货', () => {
 
   it('循环运行时查看历史订单不会改变当前付款单', async () => {
     const desk = await readyDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
+    desk.repeatCount.value = 400
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(2000)
     desk.selectOrder(desk.orders.value[1])
     expect(desk.active.value?.id).toBe('order-2')
     await vi.advanceTimersByTimeAsync(2000)
-    expect(desk.batchCompleted.value).toBe(2)
+    expect(desk.batchCompleted.value).toBe(400)
   })
 
   it('付款等待超时会暂停整个循环', async () => {
     mocks.queryPayment.mockResolvedValue(null)
     const desk = await readyDesk()
-    desk.bulkMode.value = false
     desk.repeatCount.value = 2
     await desk.startOrder()
     vi.setSystemTime(Date.now() + 41 * 60 * 1000)
@@ -476,7 +472,6 @@ describe('闲鱼可选与本地 CDK 查询', () => {
     stored.set(SETTINGS_KEY, JSON.stringify({ ...defaultSettings(), rid: 'Example' }))
     const desk = mountDesk()
     await desk.refreshPlans()
-    desk.bulkMode.value = false
     desk.repeatCount.value = 2
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(4000)
@@ -486,11 +481,14 @@ describe('闲鱼可选与本地 CDK 查询', () => {
     expect(mocks.cards).not.toHaveBeenCalled()
     expect(mocks.card).not.toHaveBeenCalled()
     expect(mocks.importCdk).not.toHaveBeenCalled()
-    expect(mocks.redeem).toHaveBeenCalledTimes(2)
+    expect(mocks.redeem).not.toHaveBeenCalled()
+    expect(mocks.checkInBulk).toHaveBeenCalledTimes(1)
     const persisted = JSON.parse(stored.get(ORDERS_KEY)!)
-    expect(persisted).toHaveLength(2)
-    expect(persisted.every((order: { completedAt?: string; importedAt?: string; cdk?: string }) => order.completedAt && order.cdk && !order.importedAt)).toBe(true)
-    expect(findCdkOrders(desk.orders.value, 'order-1', 'local')).toHaveLength(1)
+    expect(persisted).toHaveLength(1)
+    expect(persisted[0].bulk.items).toHaveLength(2)
+    expect(persisted[0].completedAt).toBeTruthy()
+    expect(persisted[0].importedAt).toBeUndefined()
+    expect(findCdkOrders(desk.orders.value, 'order-1', 'local')).toHaveLength(2)
   })
 
   it('连接失败后仍可下单，且不尝试录入', async () => {
@@ -519,8 +517,7 @@ describe('闲鱼可选与本地 CDK 查询', () => {
   it('下单前闲鱼检测失败时切换本地模式，继续完成所有次数', async () => {
     const desk = await readyDesk()
     mocks.card.mockRejectedValue(new XianyuUnavailableError('连接失败'))
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
+    desk.repeatCount.value = 400
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(4000)
     expect(desk.batch.value?.status).toBe('done')
@@ -533,12 +530,11 @@ describe('闲鱼可选与本地 CDK 查询', () => {
   it('付款后闲鱼不可用时保存 CDK，后续订单不再请求录入', async () => {
     const desk = await readyDesk()
     mocks.importCdk.mockRejectedValue(new XianyuUnavailableError('连接失败'))
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 3
+    desk.repeatCount.value = 600
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(6000)
     expect(desk.batch.value?.status).toBe('done')
-    expect(desk.batchCompleted.value).toBe(3)
+    expect(desk.batchCompleted.value).toBe(600)
     expect(mocks.importCdk).toHaveBeenCalledTimes(1)
     expect(desk.orders.value.every(order => order.completedAt && !order.importedAt)).toBe(true)
     expect(desk.orders.value[2].importIssue).toBe('unavailable')
@@ -579,8 +575,6 @@ describe('闲鱼可选与本地 CDK 查询', () => {
     stored.set(SETTINGS_KEY, JSON.stringify({ ...defaultSettings(), rid: 'Example' }))
     mocks.redeem.mockRejectedValue(new Error('下载中断'))
     const desk = mountDesk()
-    desk.bulkMode.value = false
-    desk.repeatCount.value = 2
     await desk.startOrder()
     await vi.advanceTimersByTimeAsync(2000)
     expect(desk.batch.value?.status).toBe('paused')
@@ -592,29 +586,70 @@ describe('闲鱼可选与本地 CDK 查询', () => {
 })
 
 describe('官方批量补货', () => {
-  const issued = (count: number, prefix = 'key') => ({
-    items: Array.from({ length: count }, (_, i) => ({
-      cdk: prefix + i, expiresAt: '2099-01-01T00:00:00Z', blocked: false, transferred: false,
-    })),
-  })
-
   async function startBulk(count = 2) {
     const desk = await readyDesk()
     desk.repeatCount.value = count
-    desk.confirmRid.value = 'Example'
     await desk.startOrder()
     return desk
   }
 
-  it('批量任务必须确认匹配的 RID，配置变更会清空确认', async () => {
+  it.each([1, 2, 200, 201, 1000])('输入 %i 张自动选择流程，只使用配置中的资源 RID', async total => {
     const desk = await readyDesk()
-    desk.repeatCount.value = 2
-    desk.confirmRid.value = 'example'
+    desk.settings.rid = '  MyResource  '
+    desk.repeatCount.value = total
     await desk.startOrder()
-    expect(desk.notice.value).toContain('RID')
-    expect(mocks.createPayment).not.toHaveBeenCalled()
+    const count = total === 201 ? 199 : Math.min(total, 200)
+    expect(mocks.createPayment.mock.calls[0][3]).toBe(count)
+    expect(desk.active.value?.snapshot.rid).toBe('MyResource')
+    expect(desk.active.value?.bulk?.count).toBe(total > 1 ? count : undefined)
+    expect(stored.get(BATCH_KEY)).not.toContain('confirmedRid')
+    expect(stored.get(ORDERS_KEY)).not.toContain('confirmedRid')
     desk.settings.rid = 'Other'
-    expect(desk.confirmRid.value).toBe('')
+    await vi.advanceTimersByTimeAsync(2000)
+    if (total === 1) {
+      expect(mocks.preflightProject).not.toHaveBeenCalled()
+      expect(mocks.checkInBulk).not.toHaveBeenCalled()
+      expect(mocks.redeem).toHaveBeenCalledTimes(1)
+    } else {
+      expect(mocks.preflightProject).toHaveBeenLastCalledWith('MyResource', expect.any(AbortSignal))
+      expect(mocks.preflightResource).not.toHaveBeenCalled()
+      expect(mocks.checkInBulk.mock.calls[0][0].snapshot.rid).toBe('MyResource')
+      expect(mocks.redeem).not.toHaveBeenCalled()
+    }
+  })
+
+  it('旧任务先继续已有单张订单，其余未下单的部分合并购买', async () => {
+    const original = await readyDesk()
+    await original.startOrder()
+    original.pause()
+    unmount!()
+    stored.set(BATCH_KEY, JSON.stringify({ ...JSON.parse(stored.get(BATCH_KEY)!), total: 4 }))
+    const desk = await readyDesk()
+    await desk.resumeBatch()
+    expect(mocks.queryPayment).toHaveBeenCalledWith('order-1', expect.any(AbortSignal))
+    expect(mocks.createPayment.mock.calls.map(call => call[3])).toEqual([1, 3])
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocks.redeem).toHaveBeenCalledTimes(1)
+    expect(mocks.checkInBulk).toHaveBeenCalledTimes(1)
+    expect(desk.batchCompleted.value).toBe(4)
+    expect(desk.batch.value?.status).toBe('done')
+  })
+
+  it('兼容旧版已保存的批量订单，恢复后移除重复的 RID', async () => {
+    const original = await startBulk()
+    original.pause()
+    unmount!()
+    const orders = JSON.parse(stored.get(ORDERS_KEY)!)
+    orders[0].bulk.confirmedRid = 'Example'
+    stored.set(ORDERS_KEY, JSON.stringify(orders))
+    stored.set(BATCH_KEY, JSON.stringify({ ...JSON.parse(stored.get(BATCH_KEY)!), confirmedRid: 'Example' }))
+    const desk = await readyDesk()
+    await desk.resumeBatch()
+    expect(desk.batch.value?.status).toBe('done')
+    expect(mocks.createPayment).toHaveBeenCalledTimes(1)
+    expect(mocks.checkInBulk.mock.calls[0][0].snapshot.rid).toBe('Example')
+    expect(stored.get(BATCH_KEY)).not.toContain('confirmedRid')
+    expect(stored.get(ORDERS_KEY)).not.toContain('confirmedRid')
   })
 
   it('付款后等待发全，刷新页面保留部分 CDK，恢复时查原单并且只提交一次分成', async () => {
